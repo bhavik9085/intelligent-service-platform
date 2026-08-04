@@ -1,54 +1,20 @@
-\# Project Definition Document
+# Project Definition Document
 
 
 
-\*\*Project Name:\*\* Intelligent Service Request and Provider Recommendation Platform
+**Project Name:** Intelligent Service Request and Provider Recommendation Platform
 
 
 
-\*\*Version:\*\* 1.0
+**Version:** 1.0
 
 
 
-\*\*Status:\*\* Draft
+**Status:** Draft
 
 
 
-\*\*Author:\*\* Bhavik
-
-
-
-\---
-
-
-
-\# Table of Contents
-
-
-
-1\. Introduction
-
-2\. Problem Statement
-
-3\. Vision
-
-4\. Mission
-
-5\. Project Objectives
-
-6\. Scope
-
-7\. Stakeholders
-
-8\. User Roles
-
-9\. Core Product Philosophy
-
-10\. High-Level Workflow
-
-11\. Innovation
-
-12\. Success Criteria
+**Author:** Bhavik
 
 
 
@@ -56,7 +22,30 @@
 
 
 
-\# 1. Introduction
+# Table of Contents
+
+
+
+1. Introduction
+2. Problem Statement
+3. Vision
+4. Mission
+5. Project Objectives
+6. Scope
+7. Stakeholders
+8. User Roles
+9. Core Product Philosophy
+10. High-Level Workflow
+11. Innovation
+12. Success Criteria
+
+
+
+\---
+
+
+
+# 1\. Introduction
 
 
 
@@ -76,7 +65,7 @@ The platform is designed with modularity, scalability, and transparency in mind,
 
 
 
-\# 2. Problem Statement
+# 2\. Problem Statement
 
 
 
@@ -92,19 +81,13 @@ In addition to this, current service marketplaces suffer from several common lim
 
 
 
-\- Customers frequently submit incomplete or ambiguous service requests.
-
-\- Customers often do not know what information is important for service providers to prepare accurate quotations.
-
-\- Service providers manually browse through large numbers of requests to find relevant opportunities.
-
-\- Customers receive multiple quotations that require manual comparison.
-
-\- Existing recommendation mechanisms provide little or no explanation regarding why particular providers are recommended.
-
-\- Many platforms prioritize popularity rather than actual suitability for a specific service request.
-
-\- Customers spend significant effort filtering providers instead of receiving intelligent recommendations.
+* Customers frequently submit incomplete or ambiguous service requests.
+* Customers often do not know what information is important for service providers to prepare accurate quotations.
+* Service providers manually browse through large numbers of requests to find relevant opportunities.
+* Customers receive multiple quotations that require manual comparison.
+* Existing recommendation mechanisms provide little or no explanation regarding why particular providers are recommended.
+* Many platforms prioritize popularity rather than actual suitability for a specific service request.
+* Customers spend significant effort filtering providers instead of receiving intelligent recommendations.
 
 
 
@@ -116,7 +99,7 @@ These limitations motivate the development of a next-generation intelligent serv
 
 
 
-\# 3. Vision
+# 3\. Vision
 
 
 
@@ -132,7 +115,7 @@ Rather than functioning solely as a digital marketplace, the platform should ser
 
 
 
-\# 4. Mission
+# 4\. Mission
 
 
 
@@ -148,7 +131,7 @@ The platform aims to reduce unnecessary communication, improve service request q
 
 
 
-\# 5. Project Objectives
+# 5\. Project Objectives
 
 
 
@@ -156,25 +139,16 @@ The primary objectives of this project are:
 
 
 
-\- Design an intelligent service recommendation platform.
-
-\- Allow customers to describe service requests using natural language.
-
-\- Automatically identify missing information required to create complete service requests.
-
-\- Transform unstructured customer requests into structured service specifications.
-
-\- Develop an explainable provider recommendation pipeline.
-
-\- Automatically notify the most relevant service providers.
-
-\- Allow providers to submit structured quotations.
-
-\- Support contract creation between customers and providers.
-
-\- Allow both customers and providers to review each other after service completion.
-
-\- Design a modular architecture that supports future expansion.
+* Design an intelligent service recommendation platform.
+* Allow customers to describe service requests using natural language.
+* Automatically identify missing information required to create complete service requests.
+* Transform unstructured customer requests into structured service specifications.
+* Develop an explainable provider recommendation pipeline.
+* Automatically notify the most relevant service providers.
+* Allow providers to submit structured quotations.
+* Support contract creation between customers and providers.
+* Allow both customers and providers to review each other after service completion.
+* Design a modular architecture that supports future expansion.
 
 
 
@@ -182,43 +156,31 @@ The primary objectives of this project are:
 
 
 
-\# 6. Scope
+# 6\. Scope
 
 
 
-\## Included Features
+## Included Features
 
 
 
-\- User registration and authentication
-
-\- Customer profiles
-
-\- Service provider profiles
-
-\- Portfolio management
-
-\- Service request creation
-
-\- AI-assisted requirement refinement
-
-\- Structured service request generation
-
-\- Intelligent provider recommendation
-
-\- Automatic provider notification
-
-\- Provider quotations
-
-\- Customer-provider messaging
-
-\- Contract creation
-
-\- Rating and review system
+* User registration and authentication
+* Customer profiles
+* Service provider profiles
+* Portfolio management
+* Service request creation
+* AI-assisted requirement refinement
+* Structured service request generation
+* Intelligent provider recommendation
+* Automatic provider notification
+* Provider quotations
+* Customer-provider messaging
+* Contract creation
+* Rating and review system
 
 
 
-\## Excluded Features
+## Excluded Features
 
 
 
@@ -226,21 +188,14 @@ The following features are intentionally excluded from the first version of the 
 
 
 
-\- Online payment gateway
-
-\- Escrow system
-
-\- Subscription plans
-
-\- Video conferencing
-
-\- Invoice generation
-
-\- Arbitration system
-
-\- Multi-language support
-
-\- Mobile applications
+* Online payment gateway
+* Escrow system
+* Subscription plans
+* Video conferencing
+* Invoice generation
+* Arbitration system
+* Multi-language support
+* Mobile applications
 
 
 
@@ -248,7 +203,7 @@ The following features are intentionally excluded from the first version of the 
 
 
 
-\# 7. Stakeholders
+# 7\. Stakeholders
 
 
 
@@ -256,15 +211,11 @@ The platform primarily serves the following stakeholders:
 
 
 
-\- Customers seeking services.
-
-\- Service providers offering professional services.
-
-\- Platform administrators.
-
-\- Future developers maintaining or extending the platform.
-
-\- University supervisors evaluating the thesis.
+* Customers seeking services.
+* Service providers offering professional services.
+* Platform administrators.
+* Future developers maintaining or extending the platform.
+* University supervisors evaluating the thesis.
 
 
 
@@ -272,11 +223,11 @@ The platform primarily serves the following stakeholders:
 
 
 
-\# 8. User Roles
+# 8\. User Roles
 
 
 
-\## Customer
+## Customer
 
 
 
@@ -288,27 +239,17 @@ Customers can:
 
 
 
-\- Register and authenticate.
-
-\- Manage their profile.
-
-\- Describe service requests.
-
-\- Upload supporting images.
-
-\- Answer AI-generated clarification questions.
-
-\- Publish service requests.
-
-\- Review received quotations.
-
-\- Hire service providers.
-
-\- Create service contracts.
-
-\- Communicate with providers.
-
-\- Review completed services.
+* Register and authenticate.
+* Manage their profile.
+* Describe service requests.
+* Upload supporting images.
+* Answer AI-generated clarification questions.
+* Publish service requests.
+* Review received quotations.
+* Hire service providers.
+* Create service contracts.
+* Communicate with providers.
+* Review completed services.
 
 
 
@@ -316,7 +257,7 @@ Customers can:
 
 
 
-\## Service Provider
+## Service Provider
 
 
 
@@ -328,31 +269,19 @@ Providers can:
 
 
 
-\- Register and authenticate.
-
-\- Create professional profiles.
-
-\- Define skills and expertise.
-
-\- Upload certifications.
-
-\- Upload portfolio projects.
-
-\- Define service areas.
-
-\- Set pricing preferences.
-
-\- Define availability.
-
-\- Receive intelligent job recommendations.
-
-\- Submit quotations.
-
-\- Communicate with customers.
-
-\- Complete contracts.
-
-\- Review customers.
+* Register and authenticate.
+* Create professional profiles.
+* Define skills and expertise.
+* Upload certifications.
+* Upload portfolio projects.
+* Define service areas.
+* Set pricing preferences.
+* Define availability.
+* Receive intelligent job recommendations.
+* Submit quotations.
+* Communicate with customers.
+* Complete contracts.
+* Review customers.
 
 
 
@@ -360,7 +289,7 @@ Providers can:
 
 
 
-\## Administrator
+## Administrator
 
 
 
@@ -376,7 +305,7 @@ Administrative functionality is intentionally kept minimal because it is outside
 
 
 
-\# 9. Core Product Philosophy
+# 9\. Core Product Philosophy
 
 
 
@@ -384,7 +313,7 @@ The platform is designed around the following principles.
 
 
 
-\## Principle 1
+## Principle 1
 
 
 
@@ -396,7 +325,7 @@ The platform should minimize customer effort rather than maximize customer input
 
 
 
-\## Principle 2
+## Principle 2
 
 
 
@@ -408,7 +337,7 @@ Artificial Intelligence should only be used where deterministic algorithms canno
 
 
 
-\## Principle 3
+## Principle 3
 
 
 
@@ -420,7 +349,7 @@ Every recommendation should be explainable.
 
 
 
-\## Principle 4
+## Principle 4
 
 
 
@@ -432,7 +361,7 @@ Recommendations should prioritize suitability instead of popularity.
 
 
 
-\## Principle 5
+## Principle 5
 
 
 
@@ -444,7 +373,7 @@ Every recommendation should be based on measurable criteria.
 
 
 
-\## Principle 6
+## Principle 6
 
 
 
@@ -456,7 +385,7 @@ The recommendation engine should remain independent from the marketplace impleme
 
 
 
-\# 10. High-Level Workflow
+# 10\. High-Level Workflow
 
 
 
@@ -464,33 +393,20 @@ The customer journey consists of the following stages:
 
 
 
-1\. Customer registration.
-
-2\. Profile creation.
-
-3\. Service request submission.
-
-4\. AI-assisted requirement analysis.
-
-5\. Requirement refinement through clarification questions.
-
-6\. Structured service request generation.
-
-7\. Provider recommendation pipeline.
-
-8\. Automatic notification of top-ranked providers.
-
-9\. Quotation submission.
-
-10\. Customer quotation review.
-
-11\. Provider selection.
-
-12\. Contract creation.
-
-13\. Service completion.
-
-14\. Mutual reviews.
+1. Customer registration.
+2. Profile creation.
+3. Service request submission.
+4. AI-assisted requirement analysis.
+5. Requirement refinement through clarification questions.
+6. Structured service request generation.
+7. Provider recommendation pipeline.
+8. Automatic notification of top-ranked providers.
+9. Quotation submission.
+10. Customer quotation review.
+11. Provider selection.
+12. Contract creation.
+13. Service completion.
+14. Mutual reviews.
 
 
 
@@ -498,7 +414,7 @@ The customer journey consists of the following stages:
 
 
 
-\# 11. Innovation
+# 11\. Innovation
 
 
 
@@ -510,21 +426,14 @@ These include:
 
 
 
-\- AI-assisted service request refinement.
-
-\- Automatic detection of missing requirements.
-
-\- Structured service request generation.
-
-\- Explainable provider recommendation.
-
-\- Multi-stage provider recommendation pipeline.
-
-\- Customer-priority-aware recommendation.
-
-\- Automatic provider notification instead of manual job searching.
-
-\- Modular recommendation engine independent of the marketplace implementation.
+* AI-assisted service request refinement.
+* Automatic detection of missing requirements.
+* Structured service request generation.
+* Explainable provider recommendation.
+* Multi-stage provider recommendation pipeline.
+* Customer-priority-aware recommendation.
+* Automatic provider notification instead of manual job searching.
+* Modular recommendation engine independent of the marketplace implementation.
 
 
 
@@ -532,7 +441,7 @@ These include:
 
 
 
-\# 12. Success Criteria
+# 12\. Success Criteria
 
 
 
@@ -540,19 +449,13 @@ The project will be considered successful if it satisfies the following criteria
 
 
 
-\- Customers can create complete service requests with AI assistance.
-
-\- The system successfully transforms natural language requests into structured specifications.
-
-\- The recommendation engine accurately identifies suitable providers.
-
-\- Recommendations are explainable.
-
-\- Service providers receive relevant job notifications.
-
-\- Customers can compare quotations efficiently.
-
-\- The platform provides a complete workflow from service request creation to contract completion and review.
+* Customers can create complete service requests with AI assistance.
+* The system successfully transforms natural language requests into structured specifications.
+* The recommendation engine accurately identifies suitable providers.
+* Recommendations are explainable.
+* Service providers receive relevant job notifications.
+* Customers can compare quotations efficiently.
+* The platform provides a complete workflow from service request creation to contract completion and review.
 
 
 
@@ -560,5 +463,5 @@ The project will be considered successful if it satisfies the following criteria
 
 
 
-\*\*End of Version 1.0\*\*
+**End of Version 1.0**
 
