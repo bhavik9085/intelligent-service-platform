@@ -1,0 +1,7 @@
+{
+    "python.analysis.extraPaths": [
+        "backend/venv/Lib/site-packages",
+        "ai-engine/venv/Lib/site-packages"
+    ],
+    "python.defaultInterpreterPath": "backend/venv/Scripts/python.exe"
+}
