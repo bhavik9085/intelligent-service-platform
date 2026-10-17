@@ -1,5 +1,11 @@
 fastapi
-uvicorn
+uvicorn[standard]
 pydantic
+groq
+google-genai
 openai
-langchain
+apscheduler
+supabase
+python-dotenv
+psycopg2-binary
+tzdata

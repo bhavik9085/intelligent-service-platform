@@ -1,0 +1,6 @@
+"""Bounded retry and approval-cycle limits."""
+
+MAX_JSON_ATTEMPTS = 3
+MAX_CONTENT_ATTEMPTS = 3
+MAX_REVIEW_ATTEMPTS = 3
+MAX_APPROVAL_CYCLES = 3

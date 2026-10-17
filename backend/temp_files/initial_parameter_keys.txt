@@ -1,0 +1,203 @@
+PARAMETER REGISTRY
+parameter_key | data_type | requirement_level
+Description: description
+Related terms: related_terms (each item, separated by a comma)
+Conditions: conditions (each item, separated by a comma)
+Allowed Values: allowed_values (each item, separated by a comma)
+
+access_constraints | array | optional
+Description: Restrictions affecting access to the service location or work area.
+Related terms: access restrictions, parking restrictions, entry requirements
+
+additional_requirements | array | optional
+Description: Other relevant requirements not adequately represented elsewhere.
+Related terms: special requirements, additional constraints
+
+appliance_details | object | conditional
+Description: Details about an appliance relevant to the requested service.
+Related terms: appliance model, manufacturer, device type, brand
+Conditions: Applicable when appliance information is relevant
+Object Schema: {
+  "age": "string | null"
+  "brand": "string | null"
+  "model": "string | null"
+  "device_type": "string | null"
+  "operating_system": "string | null"
+}
+
+budget | string | optional
+Description: The customer's budget level.
+Related terms: price range, budget level, affordability
+Allowed Values: low, medium, high
+
+certification_requirements | array | optional
+Description: Required professional certifications, licences, or qualifications.
+Related terms: licence, certification, professional qualification
+Conditions: Applicable when specific qualifications are relevant
+
+communication_method | string | optional
+Description: The customer's preferred method of communication.
+Related terms: contact preference, communication channel
+Allowed Values: phone, email, messaging, in_person
+
+customer_priorities | array | optional
+Description: Factors important to the customer when choosing a provider.
+Related terms: preferences, selection criteria, what matters most
+
+deadline | string | optional
+Description: The latest date by which the service must be completed.
+Related terms: due date, completion deadline, latest date
+
+delivery_type | string | mandatory
+Description: How the service will be delivered.
+Related terms: service delivery, remote service, onsite service
+Allowed Values: in_person, remote, hybrid
+
+device_details | object | conditional
+Description: Details about the device or equipment involved in the service.
+Related terms: device model, manufacturer, brand, operating system, equipment details
+Conditions: Applicable when device or equipment information is relevant to the service.
+Object Schema: {
+  "age": "string | null"
+  "brand": "string | null"
+  "model": "string | null"
+  "device_type": "string | null"
+  "operating_system": "string | null"
+}
+
+experience_requirement | string | optional
+Description: The customer's minimum experience requirement for the provider.
+Related terms: years of experience, professional experience
+
+language_preference | string | optional
+Description: The language in which the customer prefers to communicate.
+Related terms: preferred language, communication language
+
+location | object | conditional
+Description: The confirmed physical location where the customer requires the service, including geographic coordinates and a human-readable address. Required only for services that require a physical location.
+Related terms: address, city, service location
+Conditions: Required when the service depends on a physical location
+Object Schema: {
+  "address": {
+    "type": "string",
+    "description": "Human-readable address corresponding to the selected coordinates."
+  },
+  "latitude": {
+    "type": "number",
+    "description": "Latitude of the customer-confirmed service location, between -90 and 90."
+  },
+  "longitude": {
+    "type": "number",
+    "description": "Longitude of the customer-confirmed service location, between -180 and 180."
+  },
+  "location_confirmed": {
+    "type": "boolean",
+    "description": "Whether the customer explicitly confirmed the selected service location."
+  }
+}
+
+materials_provided | string | optional
+Description: Whether required materials or supplies will be provided by the customer.
+Related terms: supplies, parts, materials
+Allowed Values: customer_provides, provider_provides, undecided, not_applicable
+
+preferred_date | string | optional
+Description: The customer's preferred date for receiving the service.
+Related terms: preferred day, service date, appointment date
+
+preferred_skills | array | optional
+Description: Additional skills desirable but not essential.
+Related terms: preferred expertise, desirable skills
+
+preferred_time | string | optional
+Description: The customer's preferred time or time range for the service.
+Related terms: time preference, preferred hours, appointment time
+
+previous_attempts | string | optional
+Description: Previous attempts to resolve the problem and their outcomes.
+Related terms: previous repairs, troubleshooting, earlier attempts
+Conditions: Applicable when previous attempts may affect the requested work
+
+problem_statement | string | conditional
+Description: The problem or issue the customer wants resolved.
+Related terms: problem, issue, fault, symptoms
+Conditions: Required when the request involves resolving a problem
+
+property_type | string | conditional
+Description: The type of property where the service is required.
+Related terms: building type, premises type, property category
+Conditions: Applicable when property characteristics affect the service
+Allowed Values: apartment, house, office, commercial_property, other
+
+quality_expectations | string | optional
+Description: The customer's expectations regarding the quality or standard of work.
+Related terms: quality standards, expected quality, standard of work
+
+quantity | number | conditional
+Description: The number of items, units, or tasks involved in the request.
+Related terms: number of items, amount, units
+Conditions: Applicable when the service involves a measurable quantity
+
+reference_materials | array | optional
+Description: Links, documents, images, or other materials relevant to the request.
+Related terms: attachments, reference images, documents, examples
+
+requested_outcome | string | optional
+Description: The result the customer wants to achieve.
+Related terms: desired result, goal, expected outcome
+
+required_skills | array | optional
+Description: Skills or capabilities essential to completing the work.
+Related terms: required expertise, necessary skills, technical requirements
+
+service_description | string | mandatory
+Description: A description of the requested work and its scope.
+Related terms: work description, task description, scope of work
+
+service_duration | string | optional
+Description: The expected or requested duration of the service.
+Related terms: duration, time required, length of service
+
+service_type | string | mandatory
+Description: The specific service requested by the customer.
+Related terms: service, job type, type of work
+
+timing | object | mandatory
+Description: The customer's preferred service timing, including whether the customer requires a specific time or is flexible.
+Related terms: schedule, availability, deadline, preferred date
+Object Schema: {
+  "timezone": {
+    "type": "string",
+    "description": "IANA timezone identifier, such as Europe/Budapest."
+  },
+  "timing_type": {
+    "type": "string",
+    "description": "Whether the customer requires a specific time or has flexible timing.",
+    "allowed_values": [
+      "specific",
+      "flexible"
+    ]
+  },
+  "end_datetime": {
+    "type": "string",
+    "format": "date-time",
+    "nullable": true,
+    "description": "The latest acceptable date and time in ISO 8601 format, including timezone offset."
+  },
+  "start_datetime": {
+    "type": "string",
+    "format": "date-time",
+    "nullable": true,
+    "description": "The earliest acceptable date and time in ISO 8601 format, including timezone offset."
+  }
+}
+
+urgency | string | optional
+Description: How soon the customer needs the service.
+Related terms: urgency, priority, how soon, time sensitivity
+Allowed Values: emergency, within_24h, within_week, flexible
+
+warranty_requirement | string | optional
+Description: Whether the customer requires a warranty or guarantee for the work.
+Related terms: guarantee, workmanship warranty, service warranty
+Allowed Values: required, preferred, not_required, undecided
