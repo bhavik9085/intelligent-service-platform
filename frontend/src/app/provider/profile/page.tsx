@@ -731,7 +731,7 @@ export default function ProviderProfilePage() {
 
   const onSaveBasics = async (event: FormEvent) => {
     event.preventDefault();
-    if (!session || !canContinue || delivery === "") return;
+    if (!session || !canContinue) return;
 
     setSaving(true);
     setError(null);

@@ -162,7 +162,6 @@ type CandidateProvider = {
   value_for_money_status?: string | null;
   price_compatibility_score?: number | null;
   price_compatibility_status?: string | null;
-  preferred_budget_levels?: string[] | null;
   budget_score_breakdown?: {
     provider_id?: string;
     value_for_money_score?: number | null;
