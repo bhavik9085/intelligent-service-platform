@@ -1,4 +1,4 @@
-export const CUSTOMER_SESSION_KEY = "tandem.customer.session";
+export const CUSTOMER_SESSION_KEY = "matchsys.customer.session";
 
 export type CustomerSession = {
   user_id: string;

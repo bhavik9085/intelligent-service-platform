@@ -18,7 +18,7 @@ const LocationPicker = dynamic(() => import("@/components/LocationPicker"), {
 });
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-const EXPERIENCE_STORAGE_KEY = "tandem.provider.capabilitiesResponse";
+const EXPERIENCE_STORAGE_KEY = "matchsys.provider.capabilitiesResponse";
 
 type DeliveryPreference = "in_person" | "remote" | "hybrid";
 
@@ -1090,7 +1090,7 @@ export default function ProviderProfilePage() {
           href="/"
           className="text-[15px] font-medium text-slate-500 transition-colors hover:text-slate-800"
         >
-          Tandem
+          Match System
         </Link>
         <div className="flex items-center gap-4">
           <span className="hidden text-[14px] text-slate-500 sm:inline">

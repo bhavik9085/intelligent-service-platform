@@ -13,8 +13,8 @@ const bricolage = Bricolage_Grotesque({
 });
 
 export const metadata: Metadata = {
-  title: "Tandem",
-  description: "Tandem Request Interface",
+  title: "Match System",
+  description: "Intelligent service request and provider matching platform",
 };
 
 export default function RootLayout({

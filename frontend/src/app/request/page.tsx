@@ -19,7 +19,7 @@ const LocationPicker = dynamic(() => import("@/components/LocationPicker"), {
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
-const LEGACY_STORAGE_KEY = "tandem.refinement.previousResponse";
+const LEGACY_STORAGE_KEY = "matchsys.refinement.previousResponse";
 const BRIEF_WIDTH = 380;
 const BRIEF_PAD = 16;
 const CHAT_GAP = 24;
@@ -65,7 +65,7 @@ type StoredRequestDraft = {
 };
 
 function draftStorageKey(userId: string): string {
-  return `tandem.request.draft.${userId}`;
+  return `matchsys.request.draft.${userId}`;
 }
 
 function loadStoredDraft(userId: string): StoredRequestDraft | null {
@@ -624,7 +624,7 @@ export default function CustomerRequestPage() {
             Clear & start fresh
           </button>
         ) : (
-          <span className="text-[15px] font-medium text-slate-500">Tandem</span>
+          <span className="text-[15px] font-medium text-slate-500">Match System</span>
         )}
         <div className="flex items-center gap-4">
           <span className="hidden text-[14px] text-slate-500 sm:inline">

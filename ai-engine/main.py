@@ -189,7 +189,7 @@ class ContextAwareWeightsRequest(BaseModel):
 
     ``updated_request`` / ``matching_roles`` come from the latest refinement
     success payload (post step-2 structured request). ``chat_history`` is the
-    ``chatHistory`` array from ``tandem.request.draft.{user_id}``.
+    ``chatHistory`` array from ``matchsys.request.draft.{user_id}``.
     """
 
     updated_request: dict[str, Any] = Field(default_factory=dict)

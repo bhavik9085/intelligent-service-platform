@@ -1,4 +1,4 @@
-export const PROVIDER_SESSION_KEY = "tandem.provider.session";
+export const PROVIDER_SESSION_KEY = "matchsys.provider.session";
 
 export type ProviderSession = {
   user_id: string;

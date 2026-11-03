@@ -432,7 +432,7 @@ export default function CustomerProfilePage() {
           href="/request"
           className="text-[15px] font-medium text-slate-500 transition-colors hover:text-slate-800"
         >
-          Tandem
+          Match System
         </Link>
         <div className="flex items-center gap-4">
           <span className="hidden text-[14px] text-slate-500 sm:inline">

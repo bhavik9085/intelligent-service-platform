@@ -169,7 +169,7 @@ class MatchingRunBody(BaseModel):
     chat_history: List[Dict[str, str]] = Field(
         default_factory=list,
         description=(
-            "Conversation turns from tandem.request.draft.{user_id}.chatHistory "
+            "Conversation turns from matchsys.request.draft.{user_id}.chatHistory "
             "for context-aware weight generation."
         ),
     )

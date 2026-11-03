@@ -138,7 +138,7 @@ export default function HomeLoginPage() {
       <main className="mx-auto grid min-h-screen w-full max-w-6xl items-center gap-12 px-6 py-16 lg:grid-cols-2 lg:gap-16">
         <section className="max-w-xl">
           <p className="text-[14px] font-semibold tracking-wide text-[#0064b9]">
-            Tandem
+            Match System
           </p>
           <h1 className="mt-4 font-heading text-[3.4rem] font-semibold leading-[1.05] tracking-tight text-slate-900 sm:text-[4rem]">
             Tell us what you need.

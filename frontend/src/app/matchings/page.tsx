@@ -25,7 +25,7 @@ type DraftChatMessage = { role: string; text: string };
 function loadDraftChatHistory(userId: string): DraftChatMessage[] {
   if (typeof window === "undefined") return [];
   try {
-    const raw = window.localStorage.getItem(`tandem.request.draft.${userId}`);
+    const raw = window.localStorage.getItem(`matchsys.request.draft.${userId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as { chatHistory?: DraftChatMessage[] };
     if (!Array.isArray(parsed?.chatHistory)) return [];
