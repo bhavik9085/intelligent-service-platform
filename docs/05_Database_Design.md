@@ -116,8 +116,9 @@ Stores customer-specific information.
 |---|---|---|
 | `user_id` | `uuid` PK/FK | References `users.id` |
 | `name` | `text` | Customer name |
-| `location` | `jsonb` | Relevant service location |
-| `profile_data` | `jsonb` | Optional additional profile information |
+| `bio` | `text` | Short customer bio |
+| `lat` | `double precision` | Optional profile latitude |
+| `lon` | `double precision` | Optional profile longitude |
 | `created_at` | `timestamptz` | Creation time |
 | `updated_at` | `timestamptz` | Last update time |
 

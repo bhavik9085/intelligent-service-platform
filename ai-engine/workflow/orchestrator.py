@@ -27,6 +27,7 @@ from agents.skill_extraction_agent import (
 from context.manager import get_context, refresh_context, refresh_skills_context
 from workflow.client_state import (
     extract_current_request,
+    has_collected_service_type,
     validate_previous_response,
     workflow_stage_from_previous,
 )
@@ -41,12 +42,14 @@ from workflow.limits import MAX_APPROVAL_CYCLES, MAX_CONTENT_ATTEMPTS, MAX_JSON_
 from workflow.location import (
     apply_location_ui_signal,
     merge_confirmed_location,
+    split_parameter_entry,
     validate_location_payload,
 )
 from workflow.refinement_validator import (
     ResponseValidationError,
     format_validation_feedback,
     proposal_fingerprint,
+    reconcile_matching_roles,
     validate_approval_payload,
     validate_json_structure,
     validate_success_content,
@@ -119,6 +122,14 @@ async def handle_refinement_request(
     approval_mappings: list[dict[str, Any]] = []
     seen_proposals: set[tuple[tuple[str, ...], tuple[str, ...]]] = set()
 
+    # First turn always includes taxonomy. Later turns omit it once
+    # service_type is already collected in the previous response.
+    service_taxonomy = (
+        ""
+        if has_collected_service_type(current_request)
+        else ctx.service_taxonomy
+    )
+
     for cycle in range(1, MAX_APPROVAL_CYCLES + 1):
         response = _run_refinement_until_valid(
             refine_fn=refine,
@@ -127,7 +138,7 @@ async def handle_refinement_request(
             customer_message=customer_message,
             current_request=current_request,
             parameter_registry=ctx.parameter_registry,
-            service_taxonomy=ctx.service_taxonomy,
+            service_taxonomy=service_taxonomy,
             approval_mappings=approval_mappings,
             current_datetime=current_datetime,
             timezone=browser_timezone,
@@ -135,6 +146,11 @@ async def handle_refinement_request(
 
         if response.get("status") == "success":
             response = apply_location_ui_signal(response)
+            # Backend owns redirect: only when skills are missing or
+            # skill-relevant request fields changed vs the previous turn.
+            response = _reconcile_skill_redirect(
+                response, previous=current_request
+            )
             if _should_run_skill_extraction(response):
                 response = await _run_skill_pipeline(
                     client=client,
@@ -193,11 +209,124 @@ async def handle_refinement_request(
     )
 
 
+_SKILL_CONTEXT_KEYS = (
+    "service_type",
+    "service_description",
+    "problem_statement",
+    "required_skills",
+    "preferred_skills",
+)
+
+
+def _reconcile_skill_redirect(
+    response: dict[str, Any], *, previous: dict[str, Any] | None
+) -> dict[str, Any]:
+    """
+    Set redirect_to_skill_extractor from backend rules, not model guesswork.
+
+    Extract/re-extract only when ready_for_review and either:
+    - collected skills are missing, or
+    - skill-relevant fields changed compared to the previous response.
+    Unrelated edits while already ready do not re-trigger extraction.
+    """
+    if response.get("refinement_status") != "ready_for_review":
+        response["redirect_to_skill_extractor"] = False
+        return response
+
+    needs_skills = _skills_missing(response) or _skill_context_changed(
+        response, previous
+    )
+    response["redirect_to_skill_extractor"] = needs_skills
+    return response
+
+
 def _should_run_skill_extraction(response: dict[str, Any]) -> bool:
     return (
         response.get("redirect_to_skill_extractor") is True
         and response.get("refinement_status") == "ready_for_review"
     )
+
+
+def _parameters_from_response(response: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(response, dict):
+        return {}
+    updated = response.get("updated_request")
+    if not isinstance(updated, dict):
+        return {}
+    parameters = updated.get("parameters")
+    return parameters if isinstance(parameters, dict) else {}
+
+
+def _find_parameter(parameters: dict[str, Any], key: str) -> Any | None:
+    target = key.lower()
+    for param_key, entry in parameters.items():
+        if str(param_key).lower() == target:
+            return entry
+    return None
+
+
+def _skills_missing(response: dict[str, Any]) -> bool:
+    """True when required/preferred skills have not been collected yet."""
+    parameters = _parameters_from_response(response)
+    required = _find_parameter(parameters, "required_skills")
+    preferred = _find_parameter(parameters, "preferred_skills")
+
+    def _collected_list(entry: Any) -> bool:
+        if entry is None:
+            return False
+        value, status = split_parameter_entry(entry)
+        return status == "collected" and isinstance(value, list)
+
+    return not (_collected_list(required) or _collected_list(preferred))
+
+
+def _normalize_skill_context_value(key: str, entry: Any) -> Any:
+    if entry is None:
+        return None
+    value, status = split_parameter_entry(entry)
+    if status in {"not_collected", "unknown", "needs_clarification"}:
+        return (status, None)
+    if key in {"required_skills", "preferred_skills"}:
+        if not isinstance(value, list):
+            return (status, value)
+        normalized: list[tuple[str, int | None]] = []
+        for item in value:
+            if not isinstance(item, dict):
+                continue
+            skill = str(item.get("skill") or "").strip().lower()
+            if not skill:
+                continue
+            score = item.get("relevance_score")
+            try:
+                score_int = int(round(float(score)))
+            except (TypeError, ValueError):
+                score_int = None
+            normalized.append((skill, score_int))
+        return (status, tuple(sorted(normalized)))
+    if isinstance(value, str):
+        return (status, " ".join(value.split()).strip().lower())
+    return (status, value)
+
+
+def _skill_context_changed(
+    response: dict[str, Any], previous: dict[str, Any] | None
+) -> bool:
+    """True when skill-driving request fields differ from the previous turn."""
+    if not isinstance(previous, dict) or not previous:
+        return False
+
+    current_params = _parameters_from_response(response)
+    previous_params = _parameters_from_response(previous)
+    for key in _SKILL_CONTEXT_KEYS:
+        current_norm = _normalize_skill_context_value(
+            key, _find_parameter(current_params, key)
+        )
+        previous_norm = _normalize_skill_context_value(
+            key, _find_parameter(previous_params, key)
+        )
+        if current_norm != previous_norm:
+            return True
+    return False
 
 
 async def _run_skill_pipeline(
@@ -250,15 +379,21 @@ async def _run_skill_pipeline(
         for item in (extraction.get("proposed_skills") or [])
         if isinstance(item, dict)
     ]
+    proposed_associations = [
+        item
+        for item in (extraction.get("proposed_skill_associations") or [])
+        if isinstance(item, dict)
+    ]
 
     decisions: list[dict[str, Any]] = []
-    if proposed:
+    if proposed or proposed_associations:
         try:
             decisions, skills_changed = process_proposed_skills(
                 client=client,
                 snapshot=snapshot,
                 service_type=service_type,
                 proposed_skills=proposed,
+                proposed_skill_associations=proposed_associations,
                 service_taxonomy_with_skills=service_taxonomy_with_skills,
                 customer_request=response,
                 run_approval=approve_fn,
@@ -288,8 +423,9 @@ async def _run_skill_pipeline(
     )
 
     # Re-validate content after skill merge (registered keys only).
+    updated = reconcile_matching_roles(updated, snapshot)
     try:
-        validate_success_content(updated, snapshot)
+        validate_success_content(updated, snapshot, previous=response)
     except ResponseValidationError as exc:
         raise WorkflowError(
             f"Skill merge failed validation: {exc}",
@@ -391,16 +527,28 @@ def _validate_extraction_result(
         ]
 
     errors: list[str] = []
-    for key in ("required_skills", "preferred_skills", "proposed_skills"):
+    result.setdefault("proposed_skill_associations", [])
+    result.setdefault("unresolved_skills", [])
+
+    for key in (
+        "required_skills",
+        "preferred_skills",
+        "proposed_skills",
+        "proposed_skill_associations",
+        "unresolved_skills",
+    ):
         if not isinstance(result.get(key), list):
             errors.append(f"{key} must be an array.")
 
     service_type = str(result.get("service_type") or "").strip()
+    extracted_node = None
     if not service_type:
         errors.append("service_type is required.")
     else:
-        node = snapshot.get_taxonomy(slug=service_type, name=service_type)
-        if node is None or node.entry_type != "service_type":
+        extracted_node = snapshot.get_taxonomy(
+            slug=service_type, name=service_type
+        )
+        if extracted_node is None or extracted_node.entry_type != "service_type":
             errors.append(
                 f"service_type '{service_type}' is not an approved taxonomy entry."
             )
@@ -410,37 +558,113 @@ def _validate_extraction_result(
 
     # required/preferred may only reference skills already on this service type.
     for key in ("required_skills", "preferred_skills"):
-        for index, skill in enumerate(result.get(key) or []):
-            if not isinstance(skill, str) or not skill.strip():
-                errors.append(f"{key}[{index}] must be a non-empty string.")
+        for index, item in enumerate(result.get(key) or []):
+            skill, item_errors = _validate_extracted_skill_item(
+                item, path=f"{key}[{index}]", require_reason=True
+            )
+            errors.extend(item_errors)
+            if skill is None:
                 continue
             if snapshot.find_related_skill(service_type, skill) is None:
                 errors.append(
                     f"{key}[{index}] '{skill}' is not in related_skills "
-                    f"for '{service_type}'. Propose it via proposed_skills."
+                    f"for '{service_type}'. Propose it via proposed_skills "
+                    "or proposed_skill_associations."
                 )
 
     for index, item in enumerate(result.get("proposed_skills") or []):
         if not isinstance(item, dict):
             errors.append(f"proposed_skills[{index}] must be an object.")
             continue
-        if not str(item.get("skill") or "").strip():
-            errors.append(f"proposed_skills[{index}] is missing 'skill'.")
+        skill, item_errors = _validate_extracted_skill_item(
+            item, path=f"proposed_skills[{index}]", require_reason=True
+        )
+        errors.extend(item_errors)
         requirement = str(item.get("requirement") or "").lower()
         if requirement and requirement not in {"required", "preferred"}:
             errors.append(
                 f"proposed_skills[{index}].requirement must be "
                 "'required' or 'preferred'."
             )
+        proposal_type = str(item.get("proposal_type") or "new_skill").lower()
+        if proposal_type != "new_skill":
+            errors.append(
+                f"proposed_skills[{index}].proposal_type must be 'new_skill'."
+            )
+        if skill and snapshot.find_related_skill(service_type, skill):
+            errors.append(
+                f"proposed_skills[{index}] '{skill}' is already in "
+                f"related_skills for '{service_type}'. Move it to "
+                "required_skills or preferred_skills."
+            )
+        elif skill and snapshot.find_global_skill(skill):
+            errors.append(
+                f"proposed_skills[{index}] '{skill}' already exists globally. "
+                "Move it to proposed_skill_associations."
+            )
+
+    for index, item in enumerate(result.get("proposed_skill_associations") or []):
+        if not isinstance(item, dict):
+            errors.append(
+                f"proposed_skill_associations[{index}] must be an object."
+            )
+            continue
+        skill, item_errors = _validate_extracted_skill_item(
+            item,
+            path=f"proposed_skill_associations[{index}]",
+            require_reason=True,
+        )
+        errors.extend(item_errors)
+        requirement = str(item.get("requirement") or "").lower()
+        if requirement and requirement not in {"required", "preferred"}:
+            errors.append(
+                f"proposed_skill_associations[{index}].requirement must be "
+                "'required' or 'preferred'."
+            )
+        assoc_service = str(item.get("service_type") or service_type).strip()
+        assoc_node = snapshot.get_taxonomy(
+            slug=assoc_service, name=assoc_service
+        )
+        if (
+            extracted_node is None
+            or assoc_node is None
+            or assoc_node.slug != extracted_node.slug
+        ):
+            errors.append(
+                f"proposed_skill_associations[{index}].service_type "
+                f"must match extraction service_type '{service_type}'."
+            )
+        if skill and snapshot.find_related_skill(service_type, skill):
+            errors.append(
+                f"proposed_skill_associations[{index}] '{skill}' is already "
+                f"associated with '{service_type}'."
+            )
+        elif skill and snapshot.find_global_skill(skill) is None:
+            errors.append(
+                f"proposed_skill_associations[{index}] '{skill}' is not in the "
+                "global skill registry. Propose it via proposed_skills."
+            )
+
+    for index, item in enumerate(result.get("unresolved_skills") or []):
+        if not isinstance(item, dict):
+            errors.append(f"unresolved_skills[{index}] must be an object.")
+            continue
+        if not str(item.get("description") or "").strip():
+            errors.append(
+                f"unresolved_skills[{index}] is missing 'description'."
+            )
+        if not str(item.get("reason") or "").strip():
+            errors.append(f"unresolved_skills[{index}] is missing 'reason'.")
 
     # No overlap between required and preferred.
-    required_norm = {
-        str(s).strip().lower()
-        for s in (result.get("required_skills") or [])
-        if isinstance(s, str)
-    }
-    for skill in result.get("preferred_skills") or []:
-        if isinstance(skill, str) and skill.strip().lower() in required_norm:
+    required_norm: set[str] = set()
+    for item in result.get("required_skills") or []:
+        skill = _extraction_skill_name(item)
+        if skill:
+            required_norm.add(skill.strip().lower())
+    for item in result.get("preferred_skills") or []:
+        skill = _extraction_skill_name(item)
+        if skill and skill.strip().lower() in required_norm:
             errors.append(
                 f"Skill '{skill}' appears in both required_skills and "
                 "preferred_skills. Required takes precedence; remove it from "
@@ -448,6 +672,46 @@ def _validate_extraction_result(
             )
 
     return errors
+
+
+def _extraction_skill_name(item: Any) -> str | None:
+    if not isinstance(item, dict):
+        return None
+    text = str(item.get("skill") or "").strip()
+    return text or None
+
+
+def _validate_extracted_skill_item(
+    item: Any, *, path: str, require_reason: bool
+) -> tuple[str | None, list[str]]:
+    """Validate a scored skill object: {skill, relevance_score, reason}."""
+    errors: list[str] = []
+    if not isinstance(item, dict):
+        errors.append(
+            f"{path} must be an object with skill, relevance_score, and reason."
+        )
+        return None, errors
+
+    skill = str(item.get("skill") or "").strip()
+    if not skill:
+        errors.append(f"{path} is missing 'skill'.")
+
+    score = item.get("relevance_score")
+    if score is None or score == "":
+        errors.append(f"{path} is missing relevance_score (0-100).")
+    else:
+        try:
+            score_int = int(round(float(score)))
+        except (TypeError, ValueError):
+            errors.append(f"{path}.relevance_score must be a number from 0 to 100.")
+            score_int = None
+        if score_int is not None and (score_int < 0 or score_int > 100):
+            errors.append(f"{path}.relevance_score must be between 0 and 100.")
+
+    if require_reason and not str(item.get("reason") or "").strip():
+        errors.append(f"{path} is missing 'reason'.")
+
+    return (skill or None), errors
 
 
 def _run_refinement_until_valid(
@@ -527,8 +791,12 @@ def _run_refinement_until_valid(
                 continue
             return parsed
 
+        parsed = reconcile_matching_roles(parsed, snapshot)
+
         try:
-            validate_success_content(parsed, snapshot)
+            validate_success_content(
+                parsed, snapshot, previous=current_request or None
+            )
         except ResponseValidationError as exc:
             last_error = str(exc)
             validation_feedback = format_validation_feedback(exc.errors)

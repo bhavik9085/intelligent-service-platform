@@ -114,6 +114,17 @@ class SchemaSnapshot:
                 return existing
         return None
 
+    def find_global_skill(self, skill: str) -> str | None:
+        """Return the first exact registered skill name found across all services."""
+        target = normalize_skill_name(skill)
+        if not target:
+            return None
+        for node in self.service_types():
+            for existing in node.related_skills_list():
+                if normalize_skill_name(existing) == target:
+                    return existing
+        return None
+
 
 def slugify(value: str) -> str:
     import re

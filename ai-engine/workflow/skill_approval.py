@@ -19,7 +19,15 @@ logger = logging.getLogger(__name__)
 
 SkillApprovalFn = Callable[[dict[str, Any]], dict[str, Any]]
 _ALLOWED_REQUIREMENTS = {"required", "preferred"}
-_ALLOWED_DECISIONS = {"reuse_existing", "add_new", "reject"}
+_ALLOWED_DECISIONS = {
+    "reuse_existing",
+    "add_association",
+    "add_new_skill",
+    "reject",
+}
+_DECISION_ALIASES = {"add_new": "add_new_skill"}
+_ACCEPT_DECISIONS = {"reuse_existing", "add_association", "add_new_skill"}
+_ALLOWED_PROPOSAL_TYPES = {"new_skill", "skill_association"}
 
 
 def process_proposed_skills(
@@ -31,22 +39,33 @@ def process_proposed_skills(
     service_taxonomy_with_skills: str,
     customer_request: dict[str, Any] | None,
     run_approval: SkillApprovalFn,
+    proposed_skill_associations: list[dict[str, Any]] | None = None,
+    skill_registry: str | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """
-    Resolve proposed skills for a service type.
+    Resolve proposed skills and service-skill associations for a service type.
 
     Returns
     -------
     decisions : list[dict]
         Backend-validated decisions with keys:
-        proposed_skill, decision, canonical_skill, requirement, reason.
+        proposal_type, proposed_skill, decision, canonical_skill,
+        requirement, relevance_score, reason.
     skills_changed : bool
         True when related_skills were updated in the database.
     """
-    proposals = [
-        item for item in proposed_skills if isinstance(item, dict) and item.get("skill")
+    new_skill_proposals = [
+        _normalize_proposal(item, default_type="new_skill")
+        for item in proposed_skills
+        if isinstance(item, dict) and str(item.get("skill") or "").strip()
     ]
-    if not proposals:
+    association_proposals = [
+        _normalize_proposal(item, default_type="skill_association")
+        for item in (proposed_skill_associations or [])
+        if isinstance(item, dict) and str(item.get("skill") or "").strip()
+    ]
+
+    if not new_skill_proposals and not association_proposals:
         return [], False
 
     node = snapshot.get_taxonomy(slug=service_type, name=service_type)
@@ -56,44 +75,120 @@ def process_proposed_skills(
         )
 
     decisions: list[dict[str, Any]] = []
-    unresolved: list[dict[str, Any]] = []
+    unresolved_new: list[dict[str, Any]] = []
+    unresolved_assoc: list[dict[str, Any]] = []
 
-    for proposal in proposals:
-        skill_name = str(proposal.get("skill") or "").strip()
-        requirement = _normalize_requirement(proposal.get("requirement"))
+    for proposal in new_skill_proposals:
+        skill_name = proposal["skill"]
+        requirement = proposal["requirement"]
         existing = snapshot.find_related_skill(service_type, skill_name)
         if existing:
             decisions.append(
                 {
+                    "proposal_type": "new_skill",
                     "proposed_skill": skill_name,
                     "decision": "reuse_existing",
                     "canonical_skill": existing,
                     "requirement": requirement,
-                    "reason": "Exact match found in related_skills for this service type.",
+                    "relevance_score": proposal.get("relevance_score"),
+                    "reason": (
+                        "Exact match found in related_skills for this service type."
+                    ),
                 }
             )
-        else:
-            unresolved.append(
+            continue
+
+        global_match = snapshot.find_global_skill(skill_name)
+        if global_match:
+            # Existing global skill → treat as association, not a new skill.
+            unresolved_assoc.append(
+                {
+                    "skill": global_match,
+                    "requirement": requirement,
+                    "relevance_score": proposal.get("relevance_score"),
+                    "reason": proposal.get("reason")
+                    or (
+                        f"Skill '{global_match}' already exists globally; "
+                        "evaluate as a service-skill association."
+                    ),
+                    "proposal_type": "skill_association",
+                }
+            )
+            continue
+
+        unresolved_new.append(
+            {
+                "skill": skill_name,
+                "requirement": requirement,
+                "relevance_score": proposal.get("relevance_score"),
+                "reason": proposal.get("reason"),
+                "proposal_type": "new_skill",
+            }
+        )
+
+    for proposal in association_proposals:
+        skill_name = proposal["skill"]
+        requirement = proposal["requirement"]
+        existing = snapshot.find_related_skill(service_type, skill_name)
+        if existing:
+            decisions.append(
+                {
+                    "proposal_type": "skill_association",
+                    "proposed_skill": skill_name,
+                    "decision": "reuse_existing",
+                    "canonical_skill": existing,
+                    "requirement": requirement,
+                    "relevance_score": proposal.get("relevance_score"),
+                    "reason": (
+                        "Skill already associated with this service type."
+                    ),
+                }
+            )
+            continue
+
+        global_match = snapshot.find_global_skill(skill_name)
+        if global_match is None:
+            # Unknown globally → treat as a new-skill proposal instead.
+            unresolved_new.append(
                 {
                     "skill": skill_name,
                     "requirement": requirement,
-                    "reason": proposal.get("reason"),
+                    "relevance_score": proposal.get("relevance_score"),
+                    "reason": proposal.get("reason")
+                    or (
+                        f"Skill '{skill_name}' is not in the global registry; "
+                        "evaluate as a new skill."
+                    ),
+                    "proposal_type": "new_skill",
                 }
             )
+            continue
+
+        unresolved_assoc.append(
+            {
+                "skill": global_match,
+                "requirement": requirement,
+                "relevance_score": proposal.get("relevance_score"),
+                "reason": proposal.get("reason"),
+                "proposal_type": "skill_association",
+            }
+        )
 
     skills_changed = False
-    if not unresolved:
+    if not unresolved_new and not unresolved_assoc:
         return decisions, skills_changed
 
-    review = _run_approval_with_retries(
-        run_approval,
-        {
-            "service_type": service_type,
-            "proposed_skills": unresolved,
-            "service_taxonomy": service_taxonomy_with_skills,
-            "customer_request": customer_request or {},
-        },
-    )
+    approval_payload: dict[str, Any] = {
+        "service_type": service_type,
+        "proposed_skills": unresolved_new,
+        "proposed_skill_associations": unresolved_assoc,
+        "service_taxonomy": service_taxonomy_with_skills,
+        "customer_request": customer_request or {},
+    }
+    if skill_registry:
+        approval_payload["skill_registry"] = skill_registry
+
+    review = _run_approval_with_retries(run_approval, approval_payload)
 
     if review.get("status") == "error":
         raise SchemaRegistrationError(
@@ -114,7 +209,7 @@ def process_proposed_skills(
 
     proposal_by_name = {
         normalize_skill_name(str(item.get("skill") or "")): item
-        for item in unresolved
+        for item in unresolved_new + unresolved_assoc
     }
     seen: set[str] = set()
 
@@ -130,15 +225,25 @@ def process_proposed_skills(
         requirement = _normalize_requirement(
             original.get("requirement") or item.get("requirement")
         )
-        decision = str(item.get("decision") or "").lower()
+        relevance_score = _coerce_relevance_score(
+            item.get("relevance_score", original.get("relevance_score"))
+        )
+        proposal_type = _normalize_proposal_type(
+            item.get("proposal_type") or original.get("proposal_type"),
+            default="new_skill",
+        )
+        decision = _normalize_decision(item.get("decision"))
+
         if decision not in _ALLOWED_DECISIONS:
             decisions.append(
                 {
+                    "proposal_type": proposal_type,
                     "proposed_skill": proposed,
                     "decision": "reject",
                     "canonical_skill": None,
                     "requirement": requirement,
-                    "reason": f"Unknown decision '{decision}'.",
+                    "relevance_score": relevance_score,
+                    "reason": f"Unknown decision '{item.get('decision')}'.",
                 }
             )
             continue
@@ -146,10 +251,12 @@ def process_proposed_skills(
         if decision == "reject":
             decisions.append(
                 {
+                    "proposal_type": proposal_type,
                     "proposed_skill": proposed,
                     "decision": "reject",
                     "canonical_skill": None,
                     "requirement": requirement,
+                    "relevance_score": relevance_score,
                     "reason": item.get("reason") or "Proposal was rejected.",
                 }
             )
@@ -163,10 +270,12 @@ def process_proposed_skills(
             if existing is None:
                 decisions.append(
                     {
+                        "proposal_type": proposal_type,
                         "proposed_skill": proposed,
                         "decision": "reject",
                         "canonical_skill": None,
                         "requirement": requirement,
+                        "relevance_score": relevance_score,
                         "reason": (
                             f"reuse_existing target '{canonical}' is not in "
                             f"related_skills for '{service_type}'."
@@ -176,27 +285,89 @@ def process_proposed_skills(
                 continue
             decisions.append(
                 {
+                    "proposal_type": proposal_type,
                     "proposed_skill": proposed,
                     "decision": "reuse_existing",
                     "canonical_skill": existing,
                     "requirement": requirement,
+                    "relevance_score": relevance_score,
                     "reason": item.get("reason"),
                 }
             )
             continue
 
-        # add_new
+        if decision == "add_association":
+            canonical = str(
+                item.get("canonical_skill") or ""
+            ).strip() or proposed
+            global_match = snapshot.find_global_skill(canonical)
+            if global_match is None:
+                decisions.append(
+                    {
+                        "proposal_type": proposal_type,
+                        "proposed_skill": proposed,
+                        "decision": "reject",
+                        "canonical_skill": None,
+                        "requirement": requirement,
+                        "relevance_score": relevance_score,
+                        "reason": (
+                            f"add_association target '{canonical}' is not in "
+                            "the global skill registry."
+                        ),
+                    }
+                )
+                continue
+
+            existing = snapshot.find_related_skill(service_type, global_match)
+            if existing:
+                decisions.append(
+                    {
+                        "proposal_type": proposal_type,
+                        "proposed_skill": proposed,
+                        "decision": "reuse_existing",
+                        "canonical_skill": existing,
+                        "requirement": requirement,
+                        "relevance_score": relevance_score,
+                        "reason": (
+                            item.get("reason")
+                            or "Skill already associated; treated as reuse_existing."
+                        ),
+                    }
+                )
+                continue
+
+            inserted = _append_related_skill(
+                client, snapshot, service_type=service_type, skill=global_match
+            )
+            skills_changed = skills_changed or inserted
+            decisions.append(
+                {
+                    "proposal_type": "skill_association",
+                    "proposed_skill": proposed,
+                    "decision": "add_association",
+                    "canonical_skill": global_match,
+                    "requirement": requirement,
+                    "relevance_score": relevance_score,
+                    "reason": item.get("reason"),
+                    "newly_registered": inserted,
+                }
+            )
+            continue
+
+        # add_new_skill
         canonical = normalize_skill_name(
             str(item.get("canonical_skill") or proposed)
         )
         if not canonical:
             decisions.append(
                 {
+                    "proposal_type": proposal_type,
                     "proposed_skill": proposed,
                     "decision": "reject",
                     "canonical_skill": None,
                     "requirement": requirement,
-                    "reason": "add_new decision missing a canonical skill name.",
+                    "relevance_score": relevance_score,
+                    "reason": "add_new_skill decision missing a canonical skill name.",
                 }
             )
             continue
@@ -205,14 +376,43 @@ def process_proposed_skills(
         if existing:
             decisions.append(
                 {
+                    "proposal_type": proposal_type,
                     "proposed_skill": proposed,
                     "decision": "reuse_existing",
                     "canonical_skill": existing,
                     "requirement": requirement,
+                    "relevance_score": relevance_score,
                     "reason": (
                         item.get("reason")
                         or "Skill already present; treated as reuse_existing."
                     ),
+                }
+            )
+            continue
+
+        global_match = snapshot.find_global_skill(canonical)
+        if global_match:
+            # Prefer association over creating a duplicate global skill.
+            inserted = _append_related_skill(
+                client, snapshot, service_type=service_type, skill=global_match
+            )
+            skills_changed = skills_changed or inserted
+            decisions.append(
+                {
+                    "proposal_type": "skill_association",
+                    "proposed_skill": proposed,
+                    "decision": "add_association",
+                    "canonical_skill": global_match,
+                    "requirement": requirement,
+                    "relevance_score": relevance_score,
+                    "reason": (
+                        item.get("reason")
+                        or (
+                            f"Global skill '{global_match}' already exists; "
+                            "treated as add_association."
+                        )
+                    ),
+                    "newly_registered": inserted,
                 }
             )
             continue
@@ -223,10 +423,12 @@ def process_proposed_skills(
         skills_changed = skills_changed or inserted
         decisions.append(
             {
+                "proposal_type": "new_skill",
                 "proposed_skill": proposed,
-                "decision": "add_new",
+                "decision": "add_new_skill",
                 "canonical_skill": canonical,
                 "requirement": requirement,
+                "relevance_score": relevance_score,
                 "reason": item.get("reason"),
                 "newly_registered": inserted,
             }
@@ -238,10 +440,14 @@ def process_proposed_skills(
             continue
         decisions.append(
             {
+                "proposal_type": original.get("proposal_type") or "new_skill",
                 "proposed_skill": original.get("skill"),
                 "decision": "reject",
                 "canonical_skill": None,
                 "requirement": _normalize_requirement(original.get("requirement")),
+                "relevance_score": _coerce_relevance_score(
+                    original.get("relevance_score")
+                ),
                 "reason": "Skill Approval Agent did not return a decision.",
             }
         )
@@ -252,12 +458,15 @@ def process_proposed_skills(
 def apply_skills_to_request(
     response: dict[str, Any],
     *,
-    required_skills: list[str],
-    preferred_skills: list[str],
+    required_skills: list[dict[str, Any]],
+    preferred_skills: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """
-    Merge validated skill arrays into the refinement success response and
-    clear the skill-extractor redirect flag.
+    Merge validated scored skill arrays into the refinement success response
+    and clear the skill-extractor redirect flag.
+
+    Each skill entry is stored as:
+    {"skill": "<registered_id>", "relevance_score": <0-100>, "reason": "..."}.
     """
     updated = dict(response)
     request = dict(updated.get("updated_request") or {})
@@ -284,18 +493,24 @@ def build_final_skill_lists(
     decisions: list[dict[str, Any]],
     snapshot: SchemaSnapshot,
     service_type: str,
-) -> tuple[list[str], list[str]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """
-    Combine extraction output with approval decisions into final skill lists.
+    Combine extraction output with approval decisions into final scored skills.
 
     Only skills registered on the service type's related_skills are kept.
     Required skills take precedence over preferred skills.
     """
-    required: list[str] = []
-    preferred: list[str] = []
+    required: list[dict[str, Any]] = []
+    preferred: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    def _add(skill: str, bucket: str) -> None:
+    def _add(
+        skill: str,
+        bucket: str,
+        *,
+        relevance_score: int | None,
+        reason: Any,
+    ) -> None:
         registered = snapshot.find_related_skill(service_type, skill)
         if registered is None:
             return
@@ -303,21 +518,30 @@ def build_final_skill_lists(
         if key in seen:
             return
         seen.add(key)
+        if relevance_score is None:
+            return
+        entry = {
+            "skill": registered,
+            "relevance_score": relevance_score,
+            "reason": str(reason or "").strip(),
+        }
         if bucket == "required":
-            required.append(registered)
+            required.append(entry)
         else:
-            preferred.append(registered)
+            preferred.append(entry)
 
-    for skill in extraction.get("required_skills") or []:
-        if isinstance(skill, str) and skill.strip():
-            _add(skill, "required")
+    for item in extraction.get("required_skills") or []:
+        skill, score, reason = _skill_fields(item)
+        if skill is not None and score is not None:
+            _add(skill, "required", relevance_score=score, reason=reason)
 
-    for skill in extraction.get("preferred_skills") or []:
-        if isinstance(skill, str) and skill.strip():
-            _add(skill, "preferred")
+    for item in extraction.get("preferred_skills") or []:
+        skill, score, reason = _skill_fields(item)
+        if skill is not None and score is not None:
+            _add(skill, "preferred", relevance_score=score, reason=reason)
 
     for decision in decisions:
-        if decision.get("decision") not in {"reuse_existing", "add_new"}:
+        if decision.get("decision") not in _ACCEPT_DECISIONS:
             continue
         canonical = decision.get("canonical_skill")
         if not canonical:
@@ -327,9 +551,42 @@ def build_final_skill_lists(
             if decision.get("requirement") == "required"
             else "preferred"
         )
-        _add(str(canonical), bucket)
+        _add(
+            str(canonical),
+            bucket,
+            relevance_score=_coerce_relevance_score(
+                decision.get("relevance_score")
+            ),
+            reason=decision.get("reason"),
+        )
 
     return required, preferred
+
+
+def _skill_fields(value: Any) -> tuple[str | None, int | None, Any]:
+    """Parse a scored skill object: {skill, relevance_score, reason}."""
+    if not isinstance(value, dict):
+        return None, None, None
+    text = str(value.get("skill") or "").strip()
+    return (
+        text or None,
+        _coerce_relevance_score(value.get("relevance_score")),
+        value.get("reason"),
+    )
+
+
+def _normalize_proposal(
+    item: dict[str, Any], *, default_type: str
+) -> dict[str, Any]:
+    return {
+        "skill": str(item.get("skill") or "").strip(),
+        "requirement": _normalize_requirement(item.get("requirement")),
+        "relevance_score": _coerce_relevance_score(item.get("relevance_score")),
+        "reason": item.get("reason"),
+        "proposal_type": _normalize_proposal_type(
+            item.get("proposal_type"), default=default_type
+        ),
+    }
 
 
 def _normalize_requirement(value: Any) -> str:
@@ -341,6 +598,30 @@ def _normalize_requirement(value: Any) -> str:
     if text in {"optional", "nice_to_have", "preference"}:
         return "preferred"
     return "required"
+
+
+def _normalize_proposal_type(value: Any, *, default: str) -> str:
+    text = str(value or "").strip().lower()
+    if text in _ALLOWED_PROPOSAL_TYPES:
+        return text
+    return default
+
+
+def _normalize_decision(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    return _DECISION_ALIASES.get(text, text)
+
+
+def _coerce_relevance_score(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        score = int(round(float(value)))
+    except (TypeError, ValueError):
+        return None
+    if score < 0 or score > 100:
+        return None
+    return score
 
 
 def _run_approval_with_retries(
@@ -398,17 +679,35 @@ def _validate_approval_shape(result: Any) -> list[str]:
         if not isinstance(item, dict):
             errors.append(f"decisions[{index}] must be an object.")
             continue
-        decision = str(item.get("decision") or "").lower()
+        decision = _normalize_decision(item.get("decision"))
         if decision not in _ALLOWED_DECISIONS:
             errors.append(
                 f"decisions[{index}].decision must be one of "
                 f"{sorted(_ALLOWED_DECISIONS)}."
             )
+        else:
+            item["decision"] = decision
         if decision != "reject" and not item.get("canonical_skill"):
             errors.append(
                 f"decisions[{index}] requires canonical_skill for "
                 f"decision '{decision}'."
             )
+        proposal_type = str(item.get("proposal_type") or "").strip().lower()
+        if proposal_type and proposal_type not in _ALLOWED_PROPOSAL_TYPES:
+            errors.append(
+                f"decisions[{index}].proposal_type must be one of "
+                f"{sorted(_ALLOWED_PROPOSAL_TYPES)}."
+            )
+        score = item.get("relevance_score")
+        if score is not None and score != "":
+            coerced = _coerce_relevance_score(score)
+            if coerced is None:
+                errors.append(
+                    f"decisions[{index}].relevance_score must be an integer "
+                    "from 0 to 100 when provided."
+                )
+            else:
+                item["relevance_score"] = coerced
     return errors
 
 

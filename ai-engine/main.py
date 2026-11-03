@@ -3,8 +3,13 @@ AI Engine — FastAPI Application
 
 Exposes:
   GET  /                            — health check
+  POST /request                     — complete request-refinement workflow
+  POST /reviews/structure           — complete review-structuring workflow
   POST /agents/refine               — invoke Request Refinement Agent
   POST /agents/schema-review        — invoke Schema Review Agent
+  POST /agents/structure-review     — invoke Review Structuring Agent
+  POST /agents/review-aspects-approval — invoke Review Aspect Approval Agent
+  POST /agents/context-aware-weights — invoke Context-Aware Weight Generation Agent
   POST /admin/context/refresh       — manually trigger a context refresh
   GET  /admin/context/status        — show current cached context versions
 
@@ -20,14 +25,31 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from agents.context_aware_weight_generation_agent import (
+    ContextAwareWeightGenerationAgentError,
+    run_context_aware_weight_generation_agent,
+)
 from agents.refinement_agent import RefinementAgentError, run_refinement_agent
+from agents.review_aspects_approval_agent import (
+    ReviewAspectsApprovalAgentError,
+    run_review_aspects_approval_agent,
+)
+from agents.review_structuring_agent import (
+    ReviewStructuringAgentError,
+    run_review_structuring_agent,
+)
 from agents.schema_review_agent import SchemaReviewAgentError, run_schema_review_agent
 from context.manager import get_context, load_on_startup, refresh_context
 from context.scheduler import start_scheduler, stop_scheduler
-from workflow.errors import ClientStateError, WorkflowError
+from workflow.errors import ClientStateError, SchemaRegistrationError, WorkflowError
 from workflow.orchestrator import handle_refinement_request
+from workflow.review_aspects_approval import load_existing_mappings
+from workflow.review_aspects_store import store_review_aspects
+from workflow.review_structuring_orchestrator import (
+    handle_review_structuring_request,
+)
 
 # Re-use the Supabase client from the backend package when run inside the
 # monorepo, or fall back to a local database.py equivalent.
@@ -115,6 +137,11 @@ class SchemaReviewRequest(BaseModel):
     proposed_taxonomy_entries: list[dict[str, Any]] = []
 
 
+class ReviewAspectsApprovalRequest(BaseModel):
+    proposed_aspects: list[dict[str, Any]] = []
+    service_type: str | None = None
+
+
 class RuntimeContextBody(BaseModel):
     timezone: str
     current_datetime: str
@@ -132,6 +159,42 @@ class CustomerRequestBody(BaseModel):
     previous_response: dict[str, Any] | None = None
     runtime_context: RuntimeContextBody
     location: ConfirmedLocationBody | None = None
+
+
+class ReviewStructuringBody(BaseModel):
+    review_text: str
+    review_id: str | None = None
+    provider_id: str | None = None
+    rating: float | None = None
+    service_type: str | None = None
+
+
+class ReviewStructuringAgentRequest(BaseModel):
+    review_text: str
+    review_id: str | None = None
+    provider_id: str | None = None
+    rating: float | None = None
+    service_type: str | None = None
+    approval_mappings: list[Any] = []
+
+
+class ChatHistoryMessage(BaseModel):
+    role: str
+    text: str = ""
+
+
+class ContextAwareWeightsRequest(BaseModel):
+    """
+    Runtime input for context-aware weight generation.
+
+    ``updated_request`` / ``matching_roles`` come from the latest refinement
+    success payload (post step-2 structured request). ``chat_history`` is the
+    ``chatHistory`` array from ``tandem.request.draft.{user_id}``.
+    """
+
+    updated_request: dict[str, Any] = Field(default_factory=dict)
+    matching_roles: dict[str, Any] = Field(default_factory=dict)
+    chat_history: list[ChatHistoryMessage] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
@@ -176,6 +239,36 @@ async def refine_customer_request(body: CustomerRequestBody):
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+@app.post("/reviews/structure", tags=["Review Structuring"])
+async def structure_customer_review(body: ReviewStructuringBody):
+    """
+    Complete review-structuring workflow.
+
+    Loads parameter_keys, runs the Review Structuring Agent, validates the
+    response, resolves approval_required proposals via Review Aspect Approval
+    (storing approved keys in parameter_keys and validated associations in
+    parameter_review_aspect_mapping), then persists each structured aspect
+    into provider_review_aspects. ``review_id`` must be a UUID that already
+    exists in provider_reviews.
+    """
+    if _supabase_client is None:
+        raise HTTPException(status_code=500, detail="Database not configured.")
+
+    try:
+        return await handle_review_structuring_request(
+            _supabase_client,
+            review_text=body.review_text,
+            review_id=body.review_id,
+            provider_id=body.provider_id,
+            rating=body.rating,
+            service_type=body.service_type,
+        )
+    except ClientStateError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except WorkflowError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 @app.post("/agents/refine", tags=["Agents"])
 async def refine_request(body: RefinementRequest):
     """
@@ -210,6 +303,69 @@ async def refine_request(body: RefinementRequest):
     return result
 
 
+@app.post("/agents/structure-review", tags=["Agents"])
+async def structure_review_direct(body: ReviewStructuringAgentRequest):
+    """
+    Invoke the Review Structuring Agent directly (no approval loop).
+
+    On ``status=success``, aspects are normalized to the
+    ``provider_review_aspects`` row shape and stored when ``review_id`` is a
+    valid UUID that exists in ``provider_reviews``.
+
+    Prefer POST /reviews/structure for production (includes aspect approval).
+    """
+    if _supabase_client is None:
+        raise HTTPException(status_code=500, detail="Database not configured.")
+
+    try:
+        ctx = await get_context(_supabase_client)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    payload = {
+        "review_id": body.review_id,
+        "provider_id": body.provider_id,
+        "rating": body.rating,
+        "review_text": body.review_text,
+        "service_type": body.service_type,
+        "parameter_registry": ctx.parameter_registry,
+        "approval_mappings": body.approval_mappings,
+    }
+
+    try:
+        result = run_review_structuring_agent(payload)
+    except ReviewStructuringAgentError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if result.get("status") != "success":
+        return result
+
+    try:
+        stored = store_review_aspects(
+            _supabase_client,
+            review_id=body.review_id or result.get("review_id"),
+            aspects=result.get("aspects") or [],
+        )
+    except ClientStateError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except SchemaRegistrationError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    result = dict(result)
+    result["aspects"] = [
+        {
+            "aspect_key": row["aspect_key"],
+            "aspect_value": row.get("aspect_value"),
+            "sentiment": row["sentiment"],
+            "evidence_text": row["evidence_text"],
+            "confidence": row.get("confidence"),
+        }
+        for row in stored
+    ]
+    result["stored_aspect_count"] = len(stored)
+    return result
+
+
 @app.post("/agents/schema-review", tags=["Agents"])
 async def review_schema(body: SchemaReviewRequest):
     """
@@ -236,6 +392,73 @@ async def review_schema(body: SchemaReviewRequest):
     try:
         result = run_schema_review_agent(payload)
     except SchemaReviewAgentError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return result
+
+
+@app.post("/agents/review-aspects-approval", tags=["Agents"])
+async def review_aspects_approval(body: ReviewAspectsApprovalRequest):
+    """
+    Invoke the Review Aspect Approval Agent directly (no DB writes).
+
+    Useful for debugging. Prefer POST /reviews/structure for the full
+    approval loop that registers approved keys into parameter_keys and
+    inserts validated associations into parameter_review_aspect_mapping.
+    """
+    if _supabase_client is None:
+        raise HTTPException(status_code=500, detail="Database not configured.")
+
+    try:
+        ctx = await get_context(_supabase_client)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    payload = {
+        "proposed_aspects": body.proposed_aspects,
+        "existing_definitions": ctx.parameter_registry,
+        "parameter_registry": ctx.parameter_registry,
+        "existing_mappings": load_existing_mappings(_supabase_client),
+        "service_type": body.service_type,
+    }
+
+    try:
+        result = run_review_aspects_approval_agent(payload)
+    except ReviewAspectsApprovalAgentError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return result
+
+
+@app.post("/agents/context-aware-weights", tags=["Agents"])
+async def generate_context_aware_weights(body: ContextAwareWeightsRequest):
+    """
+    Invoke the Context-Aware Weight Generation Agent.
+
+    Expects the latest structured request + matching_roles (from refinement
+    after step-2) and the draft chatHistory. Review aspect counts are loaded
+    from the cached agent_context document (not queried per request).
+    """
+    if _supabase_client is None:
+        raise HTTPException(status_code=500, detail="Database not configured.")
+
+    try:
+        ctx = await get_context(_supabase_client)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    payload = {
+        "updated_request": body.updated_request,
+        "matching_roles": body.matching_roles,
+        "conversation_history": [
+            {"role": msg.role, "text": msg.text} for msg in body.chat_history
+        ],
+        "review_aspect_counts": ctx.review_aspect_counts,
+    }
+
+    try:
+        result = run_context_aware_weight_generation_agent(payload)
+    except ContextAwareWeightGenerationAgentError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return result
@@ -283,4 +506,8 @@ async def context_status():
         "service_taxonomy_with_skills_version": (
             ctx.service_taxonomy_with_skills_version
         ),
+        "provider_capabilities_taxonomy_version": (
+            ctx.provider_capabilities_taxonomy_version
+        ),
+        "review_aspect_counts_version": ctx.review_aspect_counts_version,
     }

@@ -3,6 +3,7 @@
 from typing import Any
 
 from workflow.errors import ClientStateError
+from workflow.location import split_parameter_entry
 
 _SUCCESS_REQUIRED = {
     "status",
@@ -86,6 +87,26 @@ def validate_previous_response(previous: Any) -> dict[str, Any]:
             "previous_response.redirect_to_skill_extractor must be a boolean."
         )
 
+    if "customer_priorities_asked" not in previous:
+        # Infer for older payloads: collected/declined priorities count as asked.
+        inferred = False
+        updated = previous.get("updated_request")
+        if isinstance(updated, dict):
+            parameters = updated.get("parameters")
+            if isinstance(parameters, dict):
+                for key, entry in parameters.items():
+                    if str(key).lower() != "customer_priorities":
+                        continue
+                    _value, status = split_parameter_entry(entry)
+                    if status in {"collected", "not_applicable"}:
+                        inferred = True
+                    break
+        previous["customer_priorities_asked"] = inferred
+    elif not isinstance(previous.get("customer_priorities_asked"), bool):
+        raise ClientStateError(
+            "previous_response.customer_priorities_asked must be a boolean."
+        )
+
     return previous
 
 
@@ -94,6 +115,36 @@ def extract_current_request(previous: dict[str, Any] | None) -> dict[str, Any]:
     if not previous:
         return {}
     return previous
+
+
+def has_collected_service_type(current_request: dict[str, Any] | None) -> bool:
+    """
+    True when CURRENT_REQUEST already has a collected non-empty service_type.
+
+    Used to omit SERVICE_TAXONOMY on consecutive refinement turns.
+    """
+    if not isinstance(current_request, dict) or not current_request:
+        return False
+
+    updated = current_request.get("updated_request")
+    if not isinstance(updated, dict):
+        return False
+    parameters = updated.get("parameters")
+    if not isinstance(parameters, dict):
+        return False
+
+    entry = None
+    for key, value in parameters.items():
+        if str(key).lower() == "service_type":
+            entry = value
+            break
+    if entry is None:
+        return False
+
+    value, status = split_parameter_entry(entry)
+    if status != "collected":
+        return False
+    return isinstance(value, str) and bool(value.strip())
 
 
 def workflow_stage_from_previous(previous: dict[str, Any] | None) -> str:

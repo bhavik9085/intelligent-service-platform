@@ -38,9 +38,11 @@ _TEMPERATURE = 0.1  # Low temperature: structured, deterministic responses.
 _NORMAL_REQUIRED_KEYS = {
     "status",
     "updated_request",
+    "matching_roles",
     "field_assessment",
     "next_question",
     "ui_actions",
+    "customer_priorities_asked",
     "redirect_to_skill_extractor",
     "refinement_status",
     "ready_for_customer_review",
@@ -50,6 +52,26 @@ _APPROVAL_REQUIRED_KEYS = {
     "status",
     "proposed_keys",
     "proposed_taxonomy_entries",
+    "redirect_to_skill_extractor",
+}
+
+_APPROVAL_FORBIDDEN_KEYS = {
+    "updated_request",
+    "matching_roles",
+    "field_assessment",
+    "next_question",
+    "ui_actions",
+    "customer_priorities_asked",
+    "refinement_status",
+    "ready_for_customer_review",
+}
+
+_ALLOWED_MATCHING_ROLES = {
+    "constraint",
+    "preference",
+    "context",
+    "supporting_context",
+    "not_applicable",
 }
 
 # ---------------------------------------------------------------------------
@@ -161,12 +183,31 @@ def _parse_and_validate(
         # Guarantee both arrays are always present.
         data.setdefault("proposed_keys", [])
         data.setdefault("proposed_taxonomy_entries", [])
-    elif status == "success":
-        _check_keys(data, _NORMAL_REQUIRED_KEYS, "success")
-        _validate_ui_actions(data)
         if not isinstance(data.get("redirect_to_skill_extractor"), bool):
             raise RefinementAgentError(
                 "redirect_to_skill_extractor must be a boolean."
+            )
+        forbidden = sorted(_APPROVAL_FORBIDDEN_KEYS & data.keys())
+        if forbidden:
+            raise RefinementAgentError(
+                "approval_required responses must not include normal "
+                f"response fields: {forbidden}."
+            )
+    elif status == "success":
+        _check_keys(data, _NORMAL_REQUIRED_KEYS, "success")
+        _validate_ui_actions(data)
+        _validate_matching_roles_shape(data)
+        if not isinstance(data.get("customer_priorities_asked"), bool):
+            raise RefinementAgentError(
+                "customer_priorities_asked must be a boolean."
+            )
+        if not isinstance(data.get("redirect_to_skill_extractor"), bool):
+            raise RefinementAgentError(
+                "redirect_to_skill_extractor must be a boolean."
+            )
+        if not isinstance(data.get("ready_for_customer_review"), bool):
+            raise RefinementAgentError(
+                "ready_for_customer_review must be a boolean."
             )
         _reject_repeated_next_question(data, previous)
     else:
@@ -195,6 +236,22 @@ def _validate_ui_actions(data: dict[str, Any]) -> None:
         raise RefinementAgentError(
             "ui_actions.show_location_picker must be a boolean."
         )
+
+
+def _validate_matching_roles_shape(data: dict[str, Any]) -> None:
+    matching_roles = data.get("matching_roles")
+    if not isinstance(matching_roles, dict):
+        raise RefinementAgentError("matching_roles must be an object.")
+    for key, role in matching_roles.items():
+        if not isinstance(key, str) or not key.strip():
+            raise RefinementAgentError(
+                "matching_roles keys must be non-empty parameter names."
+            )
+        if not isinstance(role, str) or role not in _ALLOWED_MATCHING_ROLES:
+            raise RefinementAgentError(
+                f"matching_roles['{key}'] must be one of "
+                f"{sorted(_ALLOWED_MATCHING_ROLES)}."
+            )
 
 
 def _reject_repeated_next_question(

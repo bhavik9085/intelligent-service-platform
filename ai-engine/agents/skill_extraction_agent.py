@@ -2,8 +2,8 @@
 Skill Extraction Agent.
 
 Identifies required_skills and preferred_skills for a completed customer
-request, and proposes new skills that are not yet registered on the
-requested service type's related_skills list.
+request, and proposes new skills or service-skill associations that are not
+yet approved for the requested service type.
 
 This module never modifies the database.
 """
@@ -28,9 +28,18 @@ _SUCCESS_REQUIRED_KEYS = {
     "required_skills",
     "preferred_skills",
     "proposed_skills",
+    "proposed_skill_associations",
+    "unresolved_skills",
 }
 
 _ERROR_REQUIRED_KEYS = {"status", "error_code", "message"}
+_ARRAY_KEYS = (
+    "required_skills",
+    "preferred_skills",
+    "proposed_skills",
+    "proposed_skill_associations",
+    "unresolved_skills",
+)
 
 
 class SkillExtractionAgentError(Exception):
@@ -48,6 +57,7 @@ def run_skill_extraction_agent(payload: dict[str, Any]) -> dict[str, Any]:
           - customer_request (dict)
           - customer_message (str, optional)
           - service_taxonomy (str) — skills-aware taxonomy text
+          - skill_registry (str, optional)
           - trigger (str)
     """
     input_block = build_skill_extraction_input(payload)
@@ -107,13 +117,20 @@ def _parse_and_validate(raw: str) -> dict[str, Any]:
             "Expected 'success' or 'error'."
         )
 
+    # Default optional arrays so older partial responses still parse.
+    for key in (
+        "proposed_skill_associations",
+        "unresolved_skills",
+    ):
+        data.setdefault(key, [])
+
     missing = _SUCCESS_REQUIRED_KEYS - data.keys()
     if missing:
         raise SkillExtractionAgentError(
             f"Agent response is missing required keys: {sorted(missing)}"
         )
 
-    for key in ("required_skills", "preferred_skills", "proposed_skills"):
+    for key in _ARRAY_KEYS:
         if not isinstance(data.get(key), list):
             raise SkillExtractionAgentError(f"'{key}' must be a JSON array.")
 

@@ -28,6 +28,8 @@ type LocationPickerProps = {
   onConfirm: (location: ConfirmedLocation) => void;
   onClear: () => void;
   confirmed: ConfirmedLocation | null;
+  helperText?: string;
+  lockedHelperText?: string;
 };
 
 const API_KEY = process.env.NEXT_PUBLIC_GEOAPIFY_API_KEY || "";
@@ -64,6 +66,8 @@ export default function LocationPicker({
   onConfirm,
   onClear,
   confirmed,
+  helperText = "Search or tap the map to select the location of the service, then submit to confirm.",
+  lockedHelperText = "Location locked. Send a chat reply to continue.",
 }: LocationPickerProps) {
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const autocompleteRef = useRef<HTMLDivElement | null>(null);
@@ -275,9 +279,7 @@ export default function LocationPicker({
   return (
     <div className="mt-3 flex w-full max-w-[480px] flex-col rounded-[20px] border border-slate-200/70 bg-white p-3 shadow-sm">
       <div className="mb-2 text-[13px] font-medium text-slate-600">
-        {locked
-          ? "Location locked. Send a chat reply to continue."
-          : "Search or tap the map to select the location of the service, then submit to confirm."}
+        {locked ? lockedHelperText : helperText}
       </div>
 
       <div

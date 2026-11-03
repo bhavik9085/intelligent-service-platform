@@ -25,6 +25,15 @@ logger = logging.getLogger(__name__)
 
 ReviewFn = Callable[[dict[str, Any]], dict[str, Any]]
 
+_SERVICE_TAXONOMY_MAPPING_TABLE = "parameter_service_taxonomy_mapping"
+_MAPPING_SCOPES = frozenset({"general", "service_specific"})
+_KEY_DECISIONS = frozenset(
+    {"approve", "replace", "reject", "needs_clarification"}
+)
+_TAXONOMY_DECISIONS = frozenset(
+    {"approve", "replace", "reject", "needs_clarification"}
+)
+
 
 def process_approval_required(
     *,
@@ -104,14 +113,33 @@ def process_approval_required(
         },
     )
 
+    known_service_pairs = _load_known_service_taxonomy_pairs(client)
+
+    # Register taxonomy first so newly approved service types exist for
+    # parameter→service mappings in the same review batch.
+    tax_mappings, tax_changed, pending_service_param_maps = (
+        _process_taxonomy_reviews(
+            client,
+            snapshot,
+            review.get("taxonomy_reviews") or [],
+            unresolved_taxonomy,
+        )
+    )
     key_mappings, keys_changed = _process_key_reviews(
-        client, snapshot, review.get("key_reviews") or [], unresolved_keys
+        client,
+        snapshot,
+        review.get("key_reviews") or [],
+        unresolved_keys,
+        known_service_pairs=known_service_pairs,
     )
-    tax_mappings, tax_changed = _process_taxonomy_reviews(
-        client, snapshot, review.get("taxonomy_reviews") or [], unresolved_taxonomy
+    _apply_pending_service_parameter_mappings(
+        client,
+        snapshot,
+        pending_service_param_maps,
+        known_service_pairs,
     )
-    mappings.extend(key_mappings)
     mappings.extend(tax_mappings)
+    mappings.extend(key_mappings)
     return mappings, keys_changed or tax_changed
 
 
@@ -166,10 +194,166 @@ def _validate_review_shape(result: Any) -> list[str]:
             f"Unexpected review status '{result.get('status')}'; "
             "expected 'review_completed'."
         )
-    if not isinstance(result.get("key_reviews"), list):
+    key_reviews = result.get("key_reviews")
+    if not isinstance(key_reviews, list):
         errors.append("key_reviews must be an array.")
-    if not isinstance(result.get("taxonomy_reviews"), list):
+    else:
+        for index, item in enumerate(key_reviews):
+            errors.extend(_validate_key_review_item(item, index))
+
+    taxonomy_reviews = result.get("taxonomy_reviews")
+    if not isinstance(taxonomy_reviews, list):
         errors.append("taxonomy_reviews must be an array.")
+    else:
+        for index, item in enumerate(taxonomy_reviews):
+            errors.extend(_validate_taxonomy_review_item(item, index))
+    return errors
+
+
+def _validate_key_review_item(item: Any, index: int) -> list[str]:
+    prefix = f"key_reviews[{index}]"
+    if not isinstance(item, dict):
+        return [f"{prefix} must be an object."]
+    errors: list[str] = []
+    decision = str(item.get("decision") or "").strip().lower()
+    if decision not in _KEY_DECISIONS:
+        errors.append(
+            f"{prefix}.decision must be one of {sorted(_KEY_DECISIONS)}."
+        )
+        return errors
+
+    mappings = item.get("service_taxonomy_mappings")
+    if decision == "approve":
+        errors.extend(
+            validate_service_taxonomy_mappings_shape(
+                mappings,
+                prefix=f"{prefix}.service_taxonomy_mappings",
+                require_non_empty=True,
+            )
+        )
+    elif mappings is not None and not isinstance(mappings, list):
+        errors.append(f"{prefix}.service_taxonomy_mappings must be an array.")
+    elif isinstance(mappings, list) and mappings:
+        errors.append(
+            f"{prefix}.service_taxonomy_mappings must be [] when "
+            f"decision is '{decision}'."
+        )
+    return errors
+
+
+def _validate_taxonomy_review_item(item: Any, index: int) -> list[str]:
+    prefix = f"taxonomy_reviews[{index}]"
+    if not isinstance(item, dict):
+        return [f"{prefix} must be an object."]
+    errors: list[str] = []
+    decision = str(item.get("decision") or "").strip().lower()
+    if decision not in _TAXONOMY_DECISIONS:
+        errors.append(
+            f"{prefix}.decision must be one of {sorted(_TAXONOMY_DECISIONS)}."
+        )
+        return errors
+
+    approved = item.get("approved_entry")
+    proposed = item.get("proposed_entry")
+    entry_type = ""
+    if isinstance(approved, dict):
+        entry_type = str(approved.get("entry_type") or "").strip().lower()
+    if not entry_type and isinstance(proposed, dict):
+        entry_type = str(proposed.get("entry_type") or "").strip().lower()
+
+    mappings = item.get("parameter_service_mappings")
+    require_array = decision == "approve" and entry_type == "service_type"
+    if require_array:
+        errors.extend(
+            validate_parameter_service_mappings_shape(
+                mappings,
+                prefix=f"{prefix}.parameter_service_mappings",
+            )
+        )
+    elif mappings is not None and not isinstance(mappings, list):
+        errors.append(f"{prefix}.parameter_service_mappings must be an array.")
+    elif isinstance(mappings, list) and mappings and not require_array:
+        errors.append(
+            f"{prefix}.parameter_service_mappings must be [] unless approving "
+            "a service_type."
+        )
+    return errors
+
+
+def validate_service_taxonomy_mappings_shape(
+    raw: Any,
+    *,
+    prefix: str,
+    require_non_empty: bool = False,
+) -> list[str]:
+    """Validate Schema Review service_taxonomy_mappings suggestions."""
+    if not isinstance(raw, list):
+        return [f"{prefix} must be an array."]
+    if require_non_empty and not raw:
+        return [f"{prefix} must be a non-empty array for approve."]
+
+    errors: list[str] = []
+    scopes_seen: set[str] = set()
+    for index, item in enumerate(raw):
+        item_prefix = f"{prefix}[{index}]"
+        if not isinstance(item, dict):
+            errors.append(f"{item_prefix} must be an object.")
+            continue
+        scope = str(item.get("mapping_scope") or "").strip().lower()
+        if scope not in _MAPPING_SCOPES:
+            errors.append(
+                f"{item_prefix}.mapping_scope must be one of "
+                f"{sorted(_MAPPING_SCOPES)}."
+            )
+            continue
+        scopes_seen.add(scope)
+        if scope == "general":
+            slug = item.get("service_taxonomy_slug")
+            if slug not in (None, "", []):
+                errors.append(
+                    f"{item_prefix}.service_taxonomy_slug must be null/omitted "
+                    "for mapping_scope=general."
+                )
+        else:
+            slug = str(item.get("service_taxonomy_slug") or "").strip()
+            if not slug:
+                errors.append(
+                    f"{item_prefix}.service_taxonomy_slug is required for "
+                    "mapping_scope=service_specific."
+                )
+
+    if "general" in scopes_seen and "service_specific" in scopes_seen:
+        errors.append(
+            f"{prefix} must not mix general and service_specific scopes."
+        )
+    if scopes_seen == {"general"} and len(raw) != 1:
+        errors.append(
+            f"{prefix} with mapping_scope=general must contain exactly one item."
+        )
+    return errors
+
+
+def validate_parameter_service_mappings_shape(
+    raw: Any,
+    *,
+    prefix: str,
+) -> list[str]:
+    """Validate Schema Review parameter_service_mappings suggestions."""
+    if not isinstance(raw, list):
+        return [f"{prefix} must be an array."]
+    errors: list[str] = []
+    for index, item in enumerate(raw):
+        item_prefix = f"{prefix}[{index}]"
+        if isinstance(item, str):
+            if not item.strip():
+                errors.append(f"{item_prefix} must be a non-empty parameter key.")
+            continue
+        if not isinstance(item, dict):
+            errors.append(f"{item_prefix} must be an object or string.")
+            continue
+        key = str(item.get("parameter_key") or "").strip()
+        if not key:
+            errors.append(f"{item_prefix}.parameter_key is required.")
     return errors
 
 
@@ -186,9 +370,12 @@ def _process_key_reviews(
     snapshot: SchemaSnapshot,
     reviews: list[Any],
     original_proposals: list[dict[str, Any]],
+    *,
+    known_service_pairs: set[tuple[str, str | None]] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     mappings: list[dict[str, Any]] = []
     changed = False
+    pairs = known_service_pairs if known_service_pairs is not None else set()
     proposals_by_key = {
         str(item.get("key") or "").lower(): item for item in original_proposals
     }
@@ -208,12 +395,21 @@ def _process_key_reviews(
                 client, snapshot, definition
             )
             changed = changed or inserted
+            accepted, skipped = persist_parameter_service_taxonomy_mappings(
+                client=client,
+                snapshot=snapshot,
+                parameter_key=registered_key,
+                suggestions=review.get("service_taxonomy_mappings") or [],
+                known_pairs=pairs,
+            )
             mappings.append(
                 {
                     "proposed_key": proposed_key or original.get("key"),
                     "action": "approve",
                     "maps_to": registered_key,
                     "newly_registered": inserted,
+                    "service_taxonomy_mappings": accepted,
+                    "skipped_service_taxonomy_mappings": skipped,
                     "reason": review.get("reason"),
                 }
             )
@@ -410,8 +606,9 @@ def _process_taxonomy_reviews(
     snapshot: SchemaSnapshot,
     reviews: list[Any],
     original_proposals: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], bool, list[dict[str, Any]]]:
     mappings: list[dict[str, Any]] = []
+    pending_service_param_maps: list[dict[str, Any]] = []
     changed = False
     originals = {
         slugify(str(item.get("name") or item.get("slug") or "")): item
@@ -435,15 +632,27 @@ def _process_taxonomy_reviews(
                 client, snapshot, review
             )
             changed = changed or bool(inserted_slugs)
-            mappings.append(
-                {
-                    "proposed_entry": proposed_name or original.get("name"),
-                    "action": "approve",
-                    "maps_to": used_slug,
-                    "newly_registered": bool(inserted_slugs),
-                    "reason": review.get("reason"),
-                }
-            )
+            mapping_row = {
+                "proposed_entry": proposed_name or original.get("name"),
+                "action": "approve",
+                "maps_to": used_slug,
+                "newly_registered": bool(inserted_slugs),
+                "reason": review.get("reason"),
+            }
+            approved = review.get("approved_entry") or {}
+            if (
+                str(approved.get("entry_type") or "").lower() == "service_type"
+                and used_slug
+            ):
+                pending_service_param_maps.append(
+                    {
+                        "service_slug": used_slug,
+                        "suggestions": review.get("parameter_service_mappings")
+                        or [],
+                        "mapping_row": mapping_row,
+                    }
+                )
+            mappings.append(mapping_row)
         elif decision == "replace":
             try:
                 target = _resolve_taxonomy_mapping(snapshot, review)
@@ -495,7 +704,32 @@ def _process_taxonomy_reviews(
                     "reason": f"Unknown review decision '{decision}'.",
                 }
             )
-    return mappings, changed
+    return mappings, changed, pending_service_param_maps
+
+
+def _apply_pending_service_parameter_mappings(
+    client: Client,
+    snapshot: SchemaSnapshot,
+    pending: list[dict[str, Any]],
+    known_pairs: set[tuple[str, str | None]],
+) -> None:
+    """Attach service→parameter mappings after keys from the same batch exist."""
+    for item in pending:
+        service_slug = str(item.get("service_slug") or "").strip()
+        node = snapshot.get_taxonomy(slug=service_slug)
+        mapping_row = item.get("mapping_row")
+        if node is None or not isinstance(mapping_row, dict):
+            continue
+        accepted, skipped = persist_service_parameter_mappings(
+            client=client,
+            snapshot=snapshot,
+            service_taxonomy_id=node.id,
+            service_taxonomy_slug=node.slug,
+            suggestions=item.get("suggestions") or [],
+            known_pairs=known_pairs,
+        )
+        mapping_row["parameter_service_mappings"] = accepted
+        mapping_row["skipped_parameter_service_mappings"] = skipped
 
 
 def _resolve_taxonomy_mapping(
@@ -729,3 +963,327 @@ def _remember_taxonomy(snapshot: SchemaSnapshot, row: dict[str, Any]) -> None:
         snapshot.taxonomy_by_slug[node.slug.lower()] = node
     if node.name:
         snapshot.taxonomy_by_name[node.name.lower()] = node
+
+
+def _load_known_service_taxonomy_pairs(
+    client: Client,
+) -> set[tuple[str, str | None]]:
+    """Load existing (parameter_key_lower, service_taxonomy_id|None) pairs."""
+    known: set[tuple[str, str | None]] = set()
+    try:
+        response = (
+            client.table(_SERVICE_TAXONOMY_MAPPING_TABLE)
+            .select("parameter_key, service_taxonomy_id")
+            .execute()
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Failed to load %s for dedupe: %s",
+            _SERVICE_TAXONOMY_MAPPING_TABLE,
+            exc,
+        )
+        return known
+
+    for row in getattr(response, "data", None) or []:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("parameter_key") or "").strip().lower()
+        if not key:
+            continue
+        raw_id = row.get("service_taxonomy_id")
+        service_id = str(raw_id).strip() if raw_id else None
+        known.add((key, service_id or None))
+    return known
+
+
+def persist_parameter_service_taxonomy_mappings(
+    *,
+    client: Client,
+    snapshot: SchemaSnapshot,
+    parameter_key: str,
+    suggestions: Any,
+    known_pairs: set[tuple[str, str | None]],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """
+    Validate and insert parameter→service taxonomy mappings.
+
+    ``suggestions`` items:
+      {"mapping_scope":"general"}
+      {"mapping_scope":"service_specific","service_taxonomy_slug":"..."}
+    """
+    accepted: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    key = str(parameter_key or "").strip()
+    if not key:
+        return accepted, [{"parameter_key": "", "reason": "Empty parameter key."}]
+
+    if snapshot.get_parameter(key) is None:
+        return accepted, [
+            {
+                "parameter_key": key,
+                "reason": "Parameter does not exist in parameter_keys.",
+            }
+        ]
+
+    shape_errors = validate_service_taxonomy_mappings_shape(
+        suggestions,
+        prefix="service_taxonomy_mappings",
+        require_non_empty=False,
+    )
+    if shape_errors:
+        return accepted, [
+            {"parameter_key": key, "reason": "; ".join(shape_errors)}
+        ]
+
+    if not isinstance(suggestions, list):
+        return accepted, [
+            {
+                "parameter_key": key,
+                "reason": "service_taxonomy_mappings was not an array.",
+            }
+        ]
+
+    seen_targets: set[str | None] = set()
+    for raw in suggestions:
+        if not isinstance(raw, dict):
+            skipped.append(
+                {
+                    "parameter_key": key,
+                    "reason": "Mapping suggestion must be an object.",
+                }
+            )
+            continue
+        scope = str(raw.get("mapping_scope") or "").strip().lower()
+        service_id: str | None = None
+        service_slug: str | None = None
+        if scope == "general":
+            service_id = None
+            service_slug = None
+        elif scope == "service_specific":
+            service_slug = str(raw.get("service_taxonomy_slug") or "").strip()
+            node = snapshot.get_taxonomy(slug=service_slug, name=service_slug)
+            if node is None:
+                skipped.append(
+                    {
+                        "parameter_key": key,
+                        "reason": (
+                            f"Unknown service_taxonomy_slug '{service_slug}'."
+                        ),
+                    }
+                )
+                continue
+            if node.entry_type != "service_type":
+                skipped.append(
+                    {
+                        "parameter_key": key,
+                        "reason": (
+                            f"'{service_slug}' is entry_type="
+                            f"'{node.entry_type}', not service_type."
+                        ),
+                    }
+                )
+                continue
+            service_id = node.id
+            service_slug = node.slug
+        else:
+            skipped.append(
+                {
+                    "parameter_key": key,
+                    "reason": f"Invalid mapping_scope '{scope}'.",
+                }
+            )
+            continue
+
+        if service_id in seen_targets:
+            skipped.append(
+                {
+                    "parameter_key": key,
+                    "reason": "Duplicate mapping target in suggestions.",
+                }
+            )
+            continue
+        seen_targets.add(service_id)
+
+        pair = (key.lower(), service_id)
+        if pair in known_pairs:
+            skipped.append(
+                {
+                    "parameter_key": key,
+                    "reason": "Association already exists; ignored.",
+                }
+            )
+            continue
+
+        inserted = _insert_service_taxonomy_mapping_row(
+            client, key, service_id
+        )
+        known_pairs.add(pair)
+        if inserted:
+            accepted.append(
+                {
+                    "parameter_key": key,
+                    "mapping_scope": scope,
+                    "service_taxonomy_id": service_id,
+                    "service_taxonomy_slug": service_slug,
+                }
+            )
+        else:
+            skipped.append(
+                {
+                    "parameter_key": key,
+                    "reason": "Association already exists; ignored.",
+                }
+            )
+    return accepted, skipped
+
+
+def persist_service_parameter_mappings(
+    *,
+    client: Client,
+    snapshot: SchemaSnapshot,
+    service_taxonomy_id: str,
+    service_taxonomy_slug: str,
+    suggestions: Any,
+    known_pairs: set[tuple[str, str | None]],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """
+    Validate and insert service→parameter mappings for a new service type.
+
+    ``suggestions`` items may be strings or {"parameter_key": "..."}.
+    """
+    accepted: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    service_id = str(service_taxonomy_id or "").strip()
+    if not service_id:
+        return accepted, [
+            {"parameter_key": "", "reason": "Missing service_taxonomy_id."}
+        ]
+
+    shape_errors = validate_parameter_service_mappings_shape(
+        suggestions, prefix="parameter_service_mappings"
+    )
+    if shape_errors:
+        return accepted, [
+            {"parameter_key": "", "reason": "; ".join(shape_errors)}
+        ]
+
+    if not isinstance(suggestions, list):
+        return accepted, [
+            {
+                "parameter_key": "",
+                "reason": "parameter_service_mappings was not an array.",
+            }
+        ]
+
+    seen: set[str] = set()
+    for raw in suggestions:
+        if isinstance(raw, str):
+            target = raw.strip()
+        elif isinstance(raw, dict):
+            target = str(raw.get("parameter_key") or "").strip()
+        else:
+            skipped.append(
+                {
+                    "parameter_key": "",
+                    "reason": "Mapping suggestion must be a string or object.",
+                }
+            )
+            continue
+
+        if not target:
+            skipped.append(
+                {"parameter_key": "", "reason": "Empty parameter key ignored."}
+            )
+            continue
+
+        lowered = target.lower()
+        if lowered in seen:
+            skipped.append(
+                {
+                    "parameter_key": target,
+                    "reason": "Duplicate suggestion ignored.",
+                }
+            )
+            continue
+        seen.add(lowered)
+
+        existing = snapshot.get_parameter(target)
+        if existing is None:
+            skipped.append(
+                {
+                    "parameter_key": target,
+                    "reason": "Key does not exist in parameter_keys.",
+                }
+            )
+            continue
+
+        canonical = existing.parameter_key
+        pair = (canonical.lower(), service_id)
+        if pair in known_pairs:
+            skipped.append(
+                {
+                    "parameter_key": canonical,
+                    "reason": "Association already exists; ignored.",
+                }
+            )
+            continue
+
+        inserted = _insert_service_taxonomy_mapping_row(
+            client, canonical, service_id
+        )
+        known_pairs.add(pair)
+        if inserted:
+            accepted.append(
+                {
+                    "parameter_key": canonical,
+                    "mapping_scope": "service_specific",
+                    "service_taxonomy_id": service_id,
+                    "service_taxonomy_slug": service_taxonomy_slug,
+                }
+            )
+        else:
+            skipped.append(
+                {
+                    "parameter_key": canonical,
+                    "reason": "Association already exists; ignored.",
+                }
+            )
+    return accepted, skipped
+
+
+def _insert_service_taxonomy_mapping_row(
+    client: Client,
+    parameter_key: str,
+    service_taxonomy_id: str | None,
+) -> bool:
+    row = {
+        "parameter_key": parameter_key,
+        "service_taxonomy_id": service_taxonomy_id,
+    }
+    try:
+        response = (
+            client.table(_SERVICE_TAXONOMY_MAPPING_TABLE).insert(row).execute()
+        )
+        return bool(response.data)
+    except Exception as exc:  # noqa: BLE001
+        message = str(exc).lower()
+        if (
+            "duplicate" in message
+            or "unique" in message
+            or "already exists" in message
+            or "conflict" in message
+        ):
+            logger.info(
+                "Ignoring duplicate service taxonomy mapping %s -> %s.",
+                parameter_key,
+                service_taxonomy_id,
+            )
+            return False
+        logger.warning(
+            "Failed to insert service taxonomy mapping %s -> %s into %s: %s",
+            parameter_key,
+            service_taxonomy_id,
+            _SERVICE_TAXONOMY_MAPPING_TABLE,
+            exc,
+        )
+        return False

@@ -28,9 +28,13 @@ from supabase import Client
 
 from context.generator import (
     PARAMETER_KEYS_CONTEXT_ID,
+    PROVIDER_CAPABILITIES_TAXONOMY_CONTEXT_ID,
+    REVIEW_ASPECT_COUNTS_CONTEXT_ID,
     SERVICE_TAXONOMY_CONTEXT_ID,
     SERVICE_TAXONOMY_WITH_SKILLS_CONTEXT_ID,
     generate_parameter_registry,
+    generate_provider_capabilities_taxonomy,
+    generate_review_aspect_counts,
     generate_service_taxonomy,
     generate_service_taxonomy_with_skills,
 )
@@ -50,9 +54,13 @@ class ContextDocuments:
     parameter_registry: str
     service_taxonomy: str
     service_taxonomy_with_skills: str
+    provider_capabilities_taxonomy: str
+    review_aspect_counts: str
     parameter_registry_version: int
     service_taxonomy_version: int
     service_taxonomy_with_skills_version: int
+    provider_capabilities_taxonomy_version: int
+    review_aspect_counts_version: int
 
 
 # ---------------------------------------------------------------------------
@@ -83,8 +91,16 @@ async def load_on_startup(client: Client) -> None:
     param_doc = fetch_document(client, PARAMETER_KEYS_CONTEXT_ID)
     tax_doc = fetch_document(client, SERVICE_TAXONOMY_CONTEXT_ID)
     skills_doc = fetch_document(client, SERVICE_TAXONOMY_WITH_SKILLS_CONTEXT_ID)
+    caps_doc = fetch_document(client, PROVIDER_CAPABILITIES_TAXONOMY_CONTEXT_ID)
+    counts_doc = fetch_document(client, REVIEW_ASPECT_COUNTS_CONTEXT_ID)
 
-    if param_doc is None or tax_doc is None or skills_doc is None:
+    if (
+        param_doc is None
+        or tax_doc is None
+        or skills_doc is None
+        or caps_doc is None
+        or counts_doc is None
+    ):
         logger.info(
             "One or more context documents are missing. "
             "Performing initial generation..."
@@ -92,14 +108,18 @@ async def load_on_startup(client: Client) -> None:
         await refresh_context(client)
         return
 
-    _set_cache(param_doc, tax_doc, skills_doc)
+    _set_cache(param_doc, tax_doc, skills_doc, caps_doc, counts_doc)
     logger.info(
         "Agent context loaded. "
         "parameter_registry v%d, service_taxonomy v%d, "
-        "service_taxonomy_with_skills v%d.",
+        "service_taxonomy_with_skills v%d, "
+        "provider_capabilities_taxonomy v%d, "
+        "review_aspect_counts v%d.",
         param_doc.version,
         tax_doc.version,
         skills_doc.version,
+        caps_doc.version,
+        counts_doc.version,
     )
 
 
@@ -131,30 +151,40 @@ async def get_context(client: Client) -> ContextDocuments:
     param_version = fetch_version(client, PARAMETER_KEYS_CONTEXT_ID)
     tax_version = fetch_version(client, SERVICE_TAXONOMY_CONTEXT_ID)
     skills_version = fetch_version(client, SERVICE_TAXONOMY_WITH_SKILLS_CONTEXT_ID)
+    caps_version = fetch_version(client, PROVIDER_CAPABILITIES_TAXONOMY_CONTEXT_ID)
+    counts_version = fetch_version(client, REVIEW_ASPECT_COUNTS_CONTEXT_ID)
 
     needs_reload = (
         param_version is None
         or tax_version is None
         or skills_version is None
+        or caps_version is None
+        or counts_version is None
         or param_version > _cache.parameter_registry_version
         or tax_version > _cache.service_taxonomy_version
         or skills_version > _cache.service_taxonomy_with_skills_version
+        or caps_version > _cache.provider_capabilities_taxonomy_version
+        or counts_version > _cache.review_aspect_counts_version
     )
 
     if needs_reload:
         logger.info(
             "Context version advanced "
-            "(stored: param=%s tax=%s skills=%s, "
-            "cached: param=%d tax=%d skills=%d). Reloading from Supabase.",
+            "(stored: param=%s tax=%s skills=%s caps=%s counts=%s, "
+            "cached: param=%d tax=%d skills=%d caps=%d counts=%d). "
+            "Reloading from Supabase.",
             param_version,
             tax_version,
             skills_version,
+            caps_version,
+            counts_version,
             _cache.parameter_registry_version,
             _cache.service_taxonomy_version,
             _cache.service_taxonomy_with_skills_version,
+            _cache.provider_capabilities_taxonomy_version,
+            _cache.review_aspect_counts_version,
         )
         async with _cache_lock:
-            # Re-check under lock to avoid redundant reloads.
             if (
                 param_version is None
                 or (_cache is None)
@@ -167,16 +197,37 @@ async def get_context(client: Client) -> ContextDocuments:
                     skills_version is not None
                     and skills_version > _cache.service_taxonomy_with_skills_version
                 )
+                or (
+                    caps_version is not None
+                    and caps_version > _cache.provider_capabilities_taxonomy_version
+                )
+                or (
+                    counts_version is not None
+                    and counts_version > _cache.review_aspect_counts_version
+                )
             ):
                 param_doc = fetch_document(client, PARAMETER_KEYS_CONTEXT_ID)
                 tax_doc = fetch_document(client, SERVICE_TAXONOMY_CONTEXT_ID)
                 skills_doc = fetch_document(
                     client, SERVICE_TAXONOMY_WITH_SKILLS_CONTEXT_ID
                 )
-                if param_doc and tax_doc and skills_doc:
-                    _set_cache(param_doc, tax_doc, skills_doc)
-                elif param_doc is None or tax_doc is None or skills_doc is None:
-                    # Missing skills doc (or others) — regenerate.
+                caps_doc = fetch_document(
+                    client, PROVIDER_CAPABILITIES_TAXONOMY_CONTEXT_ID
+                )
+                counts_doc = fetch_document(
+                    client, REVIEW_ASPECT_COUNTS_CONTEXT_ID
+                )
+                if (
+                    param_doc
+                    and tax_doc
+                    and skills_doc
+                    and caps_doc
+                    and counts_doc
+                ):
+                    _set_cache(
+                        param_doc, tax_doc, skills_doc, caps_doc, counts_doc
+                    )
+                else:
                     await _refresh_unlocked(client)
 
     return _cache  # type: ignore[return-value]
@@ -202,17 +253,19 @@ async def refresh_context(client: Client) -> None:
 
 async def refresh_skills_context(client: Client) -> None:
     """
-    Regenerate only the skills-aware taxonomy document.
+    Regenerate skills-aware taxonomy documents.
 
-    Used after related_skills updates so the Refinement Agent's taxonomy
-    document is left untouched.
+    Updates both the skill-agent taxonomy and the provider-capabilities
+    taxonomy (which also embeds related_skills). Leaves the Refinement
+    Agent taxonomy untouched.
     """
     async with _cache_lock:
-        logger.info("Refreshing skills taxonomy context...")
+        logger.info("Refreshing skills + provider capabilities taxonomy context...")
         try:
             new_skills_content = generate_service_taxonomy_with_skills(client)
+            new_caps_content = generate_provider_capabilities_taxonomy(client)
         except Exception as exc:
-            logger.error("Failed to generate skills taxonomy: %s", exc)
+            logger.error("Failed to generate skills/capabilities taxonomy: %s", exc)
             raise
 
         try:
@@ -221,17 +274,22 @@ async def refresh_skills_context(client: Client) -> None:
                 SERVICE_TAXONOMY_WITH_SKILLS_CONTEXT_ID,
                 new_skills_content,
             )
+            caps_updated, caps_doc = upsert_document(
+                client,
+                PROVIDER_CAPABILITIES_TAXONOMY_CONTEXT_ID,
+                new_caps_content,
+            )
         except Exception as exc:
-            logger.error("Failed to upsert skills taxonomy document: %s", exc)
+            logger.error("Failed to upsert skills/capabilities documents: %s", exc)
             raise
 
-        # Keep other cached docs; replace only the skills document.
         global _cache
         if _cache is None:
             param_doc = fetch_document(client, PARAMETER_KEYS_CONTEXT_ID)
             tax_doc = fetch_document(client, SERVICE_TAXONOMY_CONTEXT_ID)
-            if param_doc and tax_doc:
-                _set_cache(param_doc, tax_doc, skills_doc)
+            counts_doc = fetch_document(client, REVIEW_ASPECT_COUNTS_CONTEXT_ID)
+            if param_doc and tax_doc and counts_doc:
+                _set_cache(param_doc, tax_doc, skills_doc, caps_doc, counts_doc)
             else:
                 raise RuntimeError(
                     "Cannot refresh skills context: base context documents missing."
@@ -241,15 +299,94 @@ async def refresh_skills_context(client: Client) -> None:
                 parameter_registry=_cache.parameter_registry,
                 service_taxonomy=_cache.service_taxonomy,
                 service_taxonomy_with_skills=skills_doc.content,
+                provider_capabilities_taxonomy=caps_doc.content,
+                review_aspect_counts=_cache.review_aspect_counts,
                 parameter_registry_version=_cache.parameter_registry_version,
                 service_taxonomy_version=_cache.service_taxonomy_version,
                 service_taxonomy_with_skills_version=skills_doc.version,
+                provider_capabilities_taxonomy_version=caps_doc.version,
+                review_aspect_counts_version=_cache.review_aspect_counts_version,
             )
 
         logger.info(
-            "Skills taxonomy context %s (v%d).",
+            "Skills taxonomy %s (v%d); provider capabilities taxonomy %s (v%d).",
             "updated" if skills_updated else "unchanged",
             skills_doc.version,
+            "updated" if caps_updated else "unchanged",
+            caps_doc.version,
+        )
+
+
+async def refresh_review_aspect_counts(client: Client) -> None:
+    """
+    Regenerate only the review-aspect-counts context document.
+
+    Call after parameter_review_aspect_mapping changes when a full
+    refresh_context is not required.
+    """
+    async with _cache_lock:
+        logger.info("Refreshing review aspect counts context...")
+        try:
+            new_counts_content = generate_review_aspect_counts(client)
+        except Exception as exc:
+            logger.error("Failed to generate review aspect counts: %s", exc)
+            raise
+
+        try:
+            counts_updated, counts_doc = upsert_document(
+                client,
+                REVIEW_ASPECT_COUNTS_CONTEXT_ID,
+                new_counts_content,
+            )
+        except Exception as exc:
+            logger.error(
+                "Failed to upsert review aspect counts document: %s", exc
+            )
+            raise
+
+        global _cache
+        if _cache is None:
+            param_doc = fetch_document(client, PARAMETER_KEYS_CONTEXT_ID)
+            tax_doc = fetch_document(client, SERVICE_TAXONOMY_CONTEXT_ID)
+            skills_doc = fetch_document(
+                client, SERVICE_TAXONOMY_WITH_SKILLS_CONTEXT_ID
+            )
+            caps_doc = fetch_document(
+                client, PROVIDER_CAPABILITIES_TAXONOMY_CONTEXT_ID
+            )
+            if param_doc and tax_doc and skills_doc and caps_doc:
+                _set_cache(
+                    param_doc, tax_doc, skills_doc, caps_doc, counts_doc
+                )
+            else:
+                raise RuntimeError(
+                    "Cannot refresh review aspect counts: "
+                    "base context documents missing."
+                )
+        else:
+            _cache = ContextDocuments(
+                parameter_registry=_cache.parameter_registry,
+                service_taxonomy=_cache.service_taxonomy,
+                service_taxonomy_with_skills=_cache.service_taxonomy_with_skills,
+                provider_capabilities_taxonomy=(
+                    _cache.provider_capabilities_taxonomy
+                ),
+                review_aspect_counts=counts_doc.content,
+                parameter_registry_version=_cache.parameter_registry_version,
+                service_taxonomy_version=_cache.service_taxonomy_version,
+                service_taxonomy_with_skills_version=(
+                    _cache.service_taxonomy_with_skills_version
+                ),
+                provider_capabilities_taxonomy_version=(
+                    _cache.provider_capabilities_taxonomy_version
+                ),
+                review_aspect_counts_version=counts_doc.version,
+            )
+
+        logger.info(
+            "Review aspect counts %s (v%d).",
+            "updated" if counts_updated else "unchanged",
+            counts_doc.version,
         )
 
 
@@ -261,8 +398,6 @@ async def refresh_skills_context(client: Client) -> None:
 async def _refresh_unlocked(client: Client) -> None:
     logger.info("Refreshing agent context...")
 
-    # Generate new content BEFORE any write attempt.
-    # If generation raises, nothing is overwritten.
     try:
         new_param_content = generate_parameter_registry(client)
     except Exception as exc:
@@ -281,7 +416,18 @@ async def _refresh_unlocked(client: Client) -> None:
         logger.error("Failed to generate skills taxonomy: %s", exc)
         raise
 
-    # Atomic upserts — only write if content changed.
+    try:
+        new_caps_content = generate_provider_capabilities_taxonomy(client)
+    except Exception as exc:
+        logger.error("Failed to generate provider capabilities taxonomy: %s", exc)
+        raise
+
+    try:
+        new_counts_content = generate_review_aspect_counts(client)
+    except Exception as exc:
+        logger.error("Failed to generate review aspect counts: %s", exc)
+        raise
+
     try:
         param_updated, param_doc = upsert_document(
             client, PARAMETER_KEYS_CONTEXT_ID, new_param_content
@@ -294,22 +440,38 @@ async def _refresh_unlocked(client: Client) -> None:
             SERVICE_TAXONOMY_WITH_SKILLS_CONTEXT_ID,
             new_skills_content,
         )
+        caps_updated, caps_doc = upsert_document(
+            client,
+            PROVIDER_CAPABILITIES_TAXONOMY_CONTEXT_ID,
+            new_caps_content,
+        )
+        counts_updated, counts_doc = upsert_document(
+            client,
+            REVIEW_ASPECT_COUNTS_CONTEXT_ID,
+            new_counts_content,
+        )
     except Exception as exc:
         logger.error("Failed to upsert context documents: %s", exc)
         raise
 
-    _set_cache(param_doc, tax_doc, skills_doc)
+    _set_cache(param_doc, tax_doc, skills_doc, caps_doc, counts_doc)
 
     logger.info(
         "Context refresh complete. "
         "parameter_registry %s (v%d), service_taxonomy %s (v%d), "
-        "service_taxonomy_with_skills %s (v%d).",
+        "service_taxonomy_with_skills %s (v%d), "
+        "provider_capabilities_taxonomy %s (v%d), "
+        "review_aspect_counts %s (v%d).",
         "updated" if param_updated else "unchanged",
         param_doc.version,
         "updated" if tax_updated else "unchanged",
         tax_doc.version,
         "updated" if skills_updated else "unchanged",
         skills_doc.version,
+        "updated" if caps_updated else "unchanged",
+        caps_doc.version,
+        "updated" if counts_updated else "unchanged",
+        counts_doc.version,
     )
 
 
@@ -317,13 +479,19 @@ def _set_cache(
     param_doc: ContextDocument,
     tax_doc: ContextDocument,
     skills_doc: ContextDocument,
+    caps_doc: ContextDocument,
+    counts_doc: ContextDocument,
 ) -> None:
     global _cache
     _cache = ContextDocuments(
         parameter_registry=param_doc.content,
         service_taxonomy=tax_doc.content,
         service_taxonomy_with_skills=skills_doc.content,
+        provider_capabilities_taxonomy=caps_doc.content,
+        review_aspect_counts=counts_doc.content,
         parameter_registry_version=param_doc.version,
         service_taxonomy_version=tax_doc.version,
         service_taxonomy_with_skills_version=skills_doc.version,
+        provider_capabilities_taxonomy_version=caps_doc.version,
+        review_aspect_counts_version=counts_doc.version,
     )

@@ -111,19 +111,23 @@ def validate_timing_object(value: Any, definition: ParameterDef) -> list[str]:
             continue
         errors.extend(_validate_generic_field(field, value.get(field), spec))
 
-    if (
-        timing_type_ok
-        and timing_type == "specific"
-        and _datetime_fields(specs)
-        and all(value.get(field) is None for field in _datetime_fields(specs) if field in value)
-        and all(field in value for field in _datetime_fields(specs))
-    ):
-        errors.append(
-            "Parameter 'timing' uses timing_type 'specific' but every datetime "
-            "boundary is null. A specific preference requires at least one "
-            "ISO 8601 datetime. Use 'flexible' when the customer has no "
-            "preferred date."
-        )
+    if timing_type_ok and timing_type == "specific":
+        datetime_fields = [
+            field for field in _datetime_fields(specs) if field in value
+        ]
+        missing_boundaries = [
+            field for field in datetime_fields if value.get(field) is None
+        ]
+        if datetime_fields and missing_boundaries:
+            errors.append(
+                "Parameter 'timing' uses timing_type 'specific' but "
+                f"{', '.join(missing_boundaries)} "
+                f"{'is' if len(missing_boundaries) == 1 else 'are'} null. "
+                "A specific preference requires both start_datetime and "
+                "end_datetime as non-null ISO 8601 datetimes with explicit "
+                "UTC offsets. Use 'flexible' when the customer has no "
+                "preferred date."
+            )
 
     start = instants.get("start_datetime")
     end = instants.get("end_datetime")
