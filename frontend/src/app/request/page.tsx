@@ -116,39 +116,87 @@ const FIELD_ORDER = [
   "urgency",
 ];
 
+type SkillBrief = {
+  name: string;
+  score: number | null;
+  reason: string;
+};
+
 type BriefRow = {
   key: string;
   label: string;
   value: string;
+  skills?: SkillBrief[];
 };
+
+function formatSkillName(skill: string): string {
+  const words = skill.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!words) return skill;
+  return words.replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function asSkillList(value: unknown): SkillBrief[] | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  const skills: SkillBrief[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const record = item as Record<string, unknown>;
+    if (typeof record.skill !== "string" || !record.skill.trim()) return null;
+    const rawScore = record.relevance_score;
+    const score =
+      typeof rawScore === "number" && Number.isFinite(rawScore) ? rawScore : null;
+    skills.push({
+      name: formatSkillName(record.skill),
+      score,
+      reason: typeof record.reason === "string" ? record.reason.trim() : "",
+    });
+  }
+  return skills;
+}
+
+function formatScalar(item: unknown): string {
+  if (item == null || item === "") return "";
+  if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") {
+    return String(item);
+  }
+  if (Array.isArray(item)) {
+    return item.map(formatScalar).filter(Boolean).join(", ");
+  }
+  if (typeof item === "object") {
+    const skill = asSkillList([item]);
+    if (skill) {
+      const entry = skill[0];
+      return entry.score != null ? `${entry.name} (${entry.score})` : entry.name;
+    }
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.address === "string" && obj.address.trim()) return obj.address;
+    return Object.entries(obj)
+      .map(([field, nested]) => {
+        const text = formatScalar(nested);
+        return text ? `${field}: ${text}` : "";
+      })
+      .filter(Boolean)
+      .join(" · ");
+  }
+  return "";
+}
 
 function parameterValue(entry: unknown): string {
   if (entry == null) return "";
-  if (typeof entry !== "object") return String(entry);
+  if (typeof entry !== "object" || Array.isArray(entry)) return formatScalar(entry);
   const record = entry as ParameterEntry & { status?: string };
   const status = record.status;
   const value = "value" in record ? record.value : entry;
   if (status && status !== "collected") {
     if (value == null || value === "") return "";
   }
-  if (value == null) return "";
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-    return String(value);
+  const skills = asSkillList(value);
+  if (skills) {
+    return skills
+      .map((item) => (item.score != null ? `${item.name} (${item.score})` : item.name))
+      .join(", ");
   }
-  if (Array.isArray(value)) {
-    return value.filter((item) => item != null && item !== "").join(", ");
-  }
-  if (typeof value === "object") {
-    const obj = value as Record<string, unknown>;
-    if (typeof obj.address === "string" && obj.address.trim()) {
-      return obj.address;
-    }
-    const parts = Object.entries(obj)
-      .filter(([, item]) => item != null && item !== "")
-      .map(([field, item]) => `${field}: ${item}`);
-    return parts.join(" · ");
-  }
-  return "";
+  return formatScalar(value);
 }
 
 function parameterStatus(entry: unknown): string | undefined {
@@ -237,10 +285,16 @@ function buildBrief(response: RefinementSuccess | null): {
       if (filled) available += 1;
     }
 
+    const rawValue =
+      entry && typeof entry === "object" && !Array.isArray(entry) && "value" in entry
+        ? (entry as ParameterEntry).value
+        : entry;
+
     rows.push({
       key,
       label: formatFieldLabel(key),
       value: parameterValue(entry),
+      skills: asSkillList(rawValue) ?? undefined,
     });
   }
 
@@ -898,9 +952,31 @@ export default function CustomerRequestPage() {
                         {brief.rows.map((field) => (
                           <div key={field.key} className={`border-b pb-3 ${field.value ? "border-solid border-slate-100" : "border-dashed border-slate-200"}`}>
                             <div className="mb-1.5 text-[12px] font-bold tracking-widest text-slate-700">{field.label}</div>
-                            <div className={`text-[15px] ${field.value ? "text-slate-800" : "text-slate-400"}`}>
-                              {field.value || "Waiting to hear..."}
-                            </div>
+                            {field.skills?.length ? (
+                              <ul className="space-y-3">
+                                {field.skills.map((skill, index) => (
+                                  <li key={`${skill.name}-${index}`}>
+                                    <div className="flex items-baseline justify-between gap-3">
+                                      <span className="text-[15px] text-slate-800">{skill.name}</span>
+                                      {skill.score != null && (
+                                        <span className="shrink-0 text-[12px] font-semibold tabular-nums text-slate-500">
+                                          {skill.score}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {skill.reason && (
+                                      <p className="mt-0.5 text-[13px] leading-snug text-slate-500">
+                                        {skill.reason}
+                                      </p>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <div className={`text-[15px] ${field.value ? "text-slate-800" : "text-slate-400"}`}>
+                                {field.value || "Waiting to hear..."}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>

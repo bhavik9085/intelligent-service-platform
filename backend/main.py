@@ -1569,24 +1569,6 @@ def get_public_provider_profile(
 
     average_rating: Optional[float] = None
     total_reviews = 0
-    try:
-        reputation = (
-            supabase.table("provider_reputation")
-            .select("average_rating, total_reviews")
-            .eq("provider_id", profile_id)
-            .limit(1)
-            .execute()
-        )
-        if reputation.data:
-            average_rating = (
-                float(reputation.data[0]["average_rating"])
-                if reputation.data[0].get("average_rating") is not None
-                else None
-            )
-            total_reviews = int(reputation.data[0].get("total_reviews") or 0)
-    except Exception:
-        pass
-
     recent_reviews: List[PublicProviderReviewSummary] = []
     try:
         reviews = (
@@ -1594,10 +1576,15 @@ def get_public_provider_profile(
             .select("id, rating, review_text, created_at")
             .eq("provider_id", profile_id)
             .order("created_at", desc=True)
-            .limit(5)
             .execute()
         )
-        for row in reviews.data or []:
+        rows = list(reviews.data or [])
+        total_reviews = len(rows)
+        if total_reviews:
+            ratings = [int(row["rating"]) for row in rows if row.get("rating") is not None]
+            if ratings:
+                average_rating = sum(ratings) / len(ratings)
+        for row in rows[:5]:
             recent_reviews.append(
                 PublicProviderReviewSummary(
                     id=str(row["id"]),
@@ -1609,6 +1596,8 @@ def get_public_provider_profile(
                 )
             )
     except Exception:
+        average_rating = None
+        total_reviews = 0
         recent_reviews = []
 
     radius = profile.get("service_radius_km")
